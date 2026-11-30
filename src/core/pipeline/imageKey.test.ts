@@ -12,7 +12,7 @@ import { buildRecordLabel, imageRecordLabels, preparedImageLabels } from './imag
 import { NOT_IN_IMAGE_PROPERTIES, canonicalJson, chosenSharedImage, imageKey, isSharedImage, sharedImageInputs, type ImageKeyInput, type SharedImageFacts } from './imageKey';
 
 const BASE: ImageKeyInput = {
-  cliVersion: '0.90.0',
+  cliVersion: '0.91.0',
   written: { image: 'ghcr.io/acme/base:1', customizations: { vscode: { extensions: ['a.b'] } } },
   resolved: { image: 'ghcr.io/acme/base:1', customizations: { vscode: { extensions: ['a.b'] } } },
   images: { 'ghcr.io/acme/base:1': `sha256:${'1'.repeat(64)}` },
@@ -44,7 +44,7 @@ describe('imageKey', () => {
   it('differs for each input that the build reads', () => {
     const key = imageKey(BASE);
     const changes: Array<Partial<ImageKeyInput>> = [
-      { cliVersion: '0.91.0' },
+      { cliVersion: '0.92.0' },
       { written: { ...BASE.written, remoteEnv: { A: '${containerWorkspaceFolder}' } } },
       { resolved: { ...BASE.resolved, remoteEnv: { A: '/workspaces/api' } } },
       { images: { 'ghcr.io/acme/base:1': `sha256:${'2'.repeat(64)}` } },
@@ -157,7 +157,7 @@ describe('sharedImageInputs', () => {
       facts({ written: { build }, resolved: { build }, dockerfileText: TEXT, ...change });
 
     it('gives the images of the Dockerfile, the build context, the Dockerfile in it, and its text', () => {
-      // Without a build context: the folder of the Dockerfile (as the Dev Container CLI 0.90.0 resolves it).
+      // Without a build context: the folder of the Dockerfile (as the Dev Container CLI 0.91.0 resolves it).
       expect(sharedImageInputs(dockerfile({ dockerfile: 'Dockerfile' }))).toEqual({
         images: ['mcr.microsoft.com/devcontainers/base:trixie'],
         features: {},
