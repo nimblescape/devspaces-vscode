@@ -6,7 +6,7 @@
 // configuration that names an image or builds a Dockerfile, so that devspaces whose builds have the same inputs use one
 // image instead of one identical image each. Pure functions, no I/O.
 //
-// What `devcontainer build` of such a configuration reads (Dev Container CLI 0.90.0): the image and the Features (with
+// What `devcontainer build` of such a configuration reads (Dev Container CLI 0.91.0): the image and the Features (with
 // their options) of the configuration with its variables resolved, the lockfile next to the configuration, and the
 // properties of the configuration that it writes into the label devcontainer.metadata of the image. That label holds
 // the properties as written, with their variables (the CLI resolves them at `up`), so the key holds the configuration
@@ -33,7 +33,7 @@ export const IMAGE_KEY_VERSION = 1;
 
 /**
  * The properties of devcontainer.json that `devcontainer build` of a configuration with an image neither reads nor
- * writes into the label devcontainer.metadata (CLI 0.90.0 writes only the properties of its list of image metadata
+ * writes into the label devcontainer.metadata (CLI 0.91.0 writes only the properties of its list of image metadata
  * properties there; imageKey.test.ts compares the two lists), and `configFilePath`, which read-configuration adds (the
  * path of the file in the helper, which names the repository). Every other property is part of the key: one that the
  * extension does not know only keeps an image from being shared.
@@ -184,7 +184,7 @@ export function sharedImageInputs(facts: SharedImageFacts): SharedImageInputs | 
  * sharedImageInputs of a configuration with a Dockerfile (`named`, the Dockerfile as the resolved configuration names
  * it; `build` and `raw` its `build` and the configuration): the images that the Dockerfile reads, and where the build
  * context and the Dockerfile are; else why it gives no shared image. The build context and the Dockerfile are resolved
- * as the Dev Container CLI 0.90.0 resolves them: against the folder of the configuration, and without a build context,
+ * as the Dev Container CLI 0.91.0 resolves them: against the folder of the configuration, and without a build context,
  * the folder of the Dockerfile. A shared image needs:
  * - a Dockerfile that was read, inside the build context, which is inside the repository (its files are hashed, and the
  *   build reads a copy of them), both named by relative paths;
