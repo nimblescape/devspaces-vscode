@@ -77,6 +77,23 @@ vm() {
     -o ConnectTimeout=5 -o BatchMode=yes ci@127.0.0.1 "$@"
 }
 
+# Downloads an image into the VM, with up to three tries 30 seconds apart.
+# The Docker Hub mirror of Google (mirror.gcr.io) sometimes refuses requests
+# for a minute: "Quota exceeded for quota metric 'Requests per project in the
+# US multi-region' and limit '... per minute' of service
+# 'artifactregistry.googleapis.com'" (Daily checks, 2026-11-30). During the
+# wait, `docker events` stays connected to Docker Engine, so that the idle
+# check counts the wait as a download and does not power the VM off.
+pull() {
+  local try
+  for try in 1 2 3; do
+    vm docker pull --quiet "$1" > /dev/null && return 0
+    [ "$try" -lt 3 ] || return 1
+    echo "The download of $1 failed; try $((try + 1)) of 3 in 30 seconds."
+    vm timeout 30 docker events > /dev/null || true
+  done
+}
+
 start=$SECONDS
 until vm true 2>/dev/null; do
   kill -0 "$qemu_pid" 2>/dev/null || fail "QEMU ended before the login."
@@ -86,8 +103,9 @@ done
 echo "SSH login after $((SECONDS - start)) seconds."
 
 echo "== A container that runs during the test"
-vm docker run --detach --name keep mirror.gcr.io/library/busybox:latest sleep 3600 > /dev/null || fail "docker run"
-vm docker run --rm mirror.gcr.io/library/busybox:latest echo "A container ran." || fail "docker run --rm"
+pull mirror.gcr.io/library/busybox:latest || fail "docker pull"
+vm docker run --detach --pull never --name keep mirror.gcr.io/library/busybox:latest sleep 3600 > /dev/null || fail "docker run"
+vm docker run --rm --pull never mirror.gcr.io/library/busybox:latest echo "A container ran." || fail "docker run --rm"
 vm "docker version --format 'Docker Engine {{.Server.Version}}'" || fail "docker version"
 
 echo "== cloud-init and the services"

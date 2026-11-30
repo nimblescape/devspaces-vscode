@@ -36,6 +36,8 @@ const logger: Logger = {
 const runner = new NodeProcessRunner();
 /** How long the test waits for the power-off by the idle check: two quiet checks a minute apart, and some slack. */
 const POWER_OFF_MS = 8 * 60_000;
+/** A small image for short commands in containers of the VM. */
+const BUSYBOX_IMAGE = 'mirror.gcr.io/library/busybox:latest';
 /** The image of the stand-in of the Monitor: Node.js 24, as in the helper image of the real Monitor. */
 const MONITOR_STAND_IN_IMAGE = 'mirror.gcr.io/library/node:24-alpine';
 /** Node.js in a container: GET /_ping on the Docker socket of the engine; exit code 0 for its answer 200. */
@@ -58,6 +60,26 @@ async function inVm(command: string): Promise<string> {
   const result = await runner.run('ssh', limaSshArgs(paths, command), { env: limaEnv(process.env, paths), timeoutMs: 5 * 60_000 });
   if (result.exitCode !== 0) throw new Error(`${command}: exit code ${result.exitCode}: ${result.stderr}${result.stdout}`);
   return result.stdout.trim();
+}
+
+/**
+ * Downloads `image` into the VM, with up to three tries 30 seconds apart. The Docker Hub mirror of Google (mirror.gcr.io)
+ * sometimes refuses requests for a minute: "Quota exceeded for quota metric 'Requests per project in the US
+ * multi-region' and limit '... per minute' of service 'artifactregistry.googleapis.com'" (Daily checks, 2026-11-30).
+ * During the wait, `docker events` stays connected to Docker Engine, so that the idle check of the image counts the wait
+ * as a download and does not power the VM off.
+ */
+async function pullInVm(image: string): Promise<void> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await inVm(`docker pull --quiet ${image}`);
+      return;
+    } catch (error) {
+      if (attempt >= 3) throw error;
+      console.warn(`The download of ${image} failed; try ${attempt + 1} of 3 in 30 seconds. ${String(error)}`);
+      await inVm('timeout 30 docker events > /dev/null || true');
+    }
+  }
 }
 
 /** The Docker CLI of the runner with the Docker socket of the VM on this computer, without the Docker settings of the runner. */
@@ -123,7 +145,10 @@ describe('the Lima VM of Devspaces', () => {
 
     expect(await inVm('id -u')).toBe('0');
     console.log(`Docker Engine ${await inVm("docker version --format '{{.Server.Version}}'")}`);
-    await inVm('docker run --rm mirror.gcr.io/library/busybox:latest true');
+    // The images of the tests, also for the later tests in the same VM.
+    await pullInVm(BUSYBOX_IMAGE);
+    await pullInVm(MONITOR_STAND_IN_IMAGE);
+    await inVm(`docker run --rm --pull never ${BUSYBOX_IMAGE} true`);
     // The Docker socket stays root:docker with mode 0660, as in the WSL distribution of Devspaces; the user of Lima reaches
     // it through its ACL entry (the provision script, below through the SSH of Lima). So a container of root without
     // capabilities reaches it, as the build container of the helper image (buildxRunArgs: --cap-drop ALL,
@@ -254,7 +279,7 @@ describe('the Lima VM of Devspaces', () => {
     // The VM runs on after the end of the service (systemd stops what a service leaves; `limactl start` ran in a scope
     // of its own), and the Monitor stored the settings of the task in its volume.
     expect(await instance.status()).toBe('running');
-    const stored = await inVm(`docker run --rm --volume ${REMOTE_MONITOR_VOLUME}:/state mirror.gcr.io/library/busybox:latest cat /state/${IMAGE_SETTINGS_FILE}`);
+    const stored = await inVm(`docker run --rm --volume ${REMOTE_MONITOR_VOLUME}:/state ${BUSYBOX_IMAGE} cat /state/${IMAGE_SETTINGS_FILE}`);
     expect(JSON.parse(stored)).toEqual(settings);
 
     // The Monitor ends after its minute, and the idle check powers the VM off.
