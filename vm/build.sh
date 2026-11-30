@@ -38,9 +38,16 @@ here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$out"
 out=$(cd "$out" && pwd)
 # The image of Debian 13 from the mirror of Google, without the limits of
-# Docker Hub for downloads without an account.
+# Docker Hub for downloads without an account. The mirror sometimes refuses
+# requests for a minute ("Quota exceeded ... per minute"), so the download has
+# up to three tries 30 seconds apart.
 image=mirror.gcr.io/library/debian:trixie
-docker pull --quiet --platform "linux/$arch" "$image"
+for try in 1 2 3; do
+  docker pull --quiet --platform "linux/$arch" "$image" && break
+  [ "$try" -lt 3 ] || exit 1
+  echo "The download of $image failed; try $((try + 1)) of 3 in 30 seconds." >&2
+  sleep 30
+done
 docker run --rm --privileged --platform "linux/$arch" \
   --env HOST_UID="$(id -u)" --env HOST_GID="$(id -g)" \
   --volume "$here:/recipe:ro" --volume "$out:/out" \
