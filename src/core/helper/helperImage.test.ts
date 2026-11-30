@@ -154,7 +154,7 @@ describe('helperImageTag', () => {
     expect(helperImageTag('FROM x\nRUN y\n', '0.89.0')).toBe(tag);
     expect(helperImageTag('FROM x\r\nRUN y\r\n', '0.89.0')).toBe(tag);
     expect(helperImageTag('FROM x\nRUN z\n', '0.89.0')).not.toBe(tag);
-    expect(helperImageTag('FROM x\nRUN y\n', '0.90.0')).not.toBe(tag);
+    expect(helperImageTag('FROM x\nRUN y\n', '0.91.0')).not.toBe(tag);
     expect(helperImageTag('FROM x\nRUN y\n')).toBe(helperImageTag('FROM x\nRUN y\n', DEVCONTAINER_CLI_VERSION));
   });
 
