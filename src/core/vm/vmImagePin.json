@@ -1,28 +1,28 @@
 {
-  "version": "13.20261126.1438",
+  "version": "13.20261201.2321",
   "repository": "ghcr.io/nimblescape/devspaces-vm",
   "files": {
     "amd64": {
       "wsl": {
         "name": "devspaces-vm-amd64.wsl",
-        "digest": "sha256:9810e44c836a7c92b0c8c95bacb1863428c824e6da7816e9fc0744344aa633f8",
-        "size": 188471883
+        "digest": "sha256:48d037df3362d346ec585205988ad30a0906d8d68f91975760f6caa05b9fbba7",
+        "size": 188474663
       },
       "lima": {
         "name": "devspaces-vm-amd64.qcow2",
-        "digest": "sha256:152c8877d17e4381707daf201934c87feb0a0efb1ab9127d121742779167c2d8",
+        "digest": "sha256:99ed228c4af890de7d5b5b4ae14af0c8979ca90c1d0f67ffb79e112bfaa77a38",
         "size": 282132480
       }
     },
     "arm64": {
       "wsl": {
         "name": "devspaces-vm-arm64.wsl",
-        "digest": "sha256:64843267884fcf3671ccf0c76ed4b3ce23edf98a54dd99adc39fed64eae3ad03",
-        "size": 180287491
+        "digest": "sha256:bd1c7cb98f4fe3f52123e65ae1cbdacec21142bfa178873bf49b35d3c7921921",
+        "size": 180290143
       },
       "lima": {
         "name": "devspaces-vm-arm64.qcow2",
-        "digest": "sha256:ee618c3cef084a131535c9c7ed5cf3a1aaf97b74741e85e351948cfdb9e8b72e",
+        "digest": "sha256:abbdf76f653e3e927ab949522c9d03d6661fd38c4ab5555f326209e9c0f117a8",
         "size": 272629760
       }
     }
