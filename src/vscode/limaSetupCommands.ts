@@ -214,11 +214,16 @@ export class LimaSetupCommands {
     if (answer !== LimaSetupTexts.remove) return;
     this.running = true;
     try {
-      const removed = await withNotificationProgress({ title: LimaSetupTexts.removing }, async () => {
-        this.deps.beforeRemove?.();
-        return setup.remove();
-      });
-      await this.deps.replacement?.discard();
+      const done = await this.whileNoReplacement(async () =>
+        withNotificationProgress({ title: LimaSetupTexts.removing }, async () => {
+          this.deps.beforeRemove?.();
+          const gone = await setup.remove();
+          await this.deps.replacement?.discard();
+          return gone;
+        }),
+      );
+      if (done === undefined) return;
+      const removed = done.value;
       // Also when the VM was gone already (removed by hand): the host leaves the list.
       const forgotten = await (this.deps.forgetHost?.(LIMA_HOST) ?? Promise.resolve(false)).catch((error: unknown) => ({ error }));
       await this.deps.afterRemove?.();
@@ -253,10 +258,16 @@ export class LimaSetupCommands {
     if (blocked !== undefined) return VmReplacementTexts.blocked(blocked);
     this.running = true;
     try {
-      if (!onlyLeftovers) this.deps.beforeRemove?.();
-      if ((await setup.remove(onlyLeftovers)) === 'setUp') return ControllerTexts.computerVmSetUpMeanwhile;
-      // The question named only the files of a setup, not the saved data of a replacement: it stays (and so does the folder).
-      if (!onlyLeftovers) await this.deps.replacement?.discard();
+      const removal = async (): Promise<boolean> => {
+        if (!onlyLeftovers) this.deps.beforeRemove?.();
+        if ((await setup.remove(onlyLeftovers)) === 'setUp') return false;
+        // The question named only the files of a setup, not the saved data of a replacement: it stays (and so does the folder).
+        if (!onlyLeftovers) await this.deps.replacement?.discard();
+        return true;
+      };
+      const done = this.deps.replacement === undefined ? { value: await removal() } : await this.deps.replacement.whileNoReplacement(removal);
+      if (done === undefined) return VmReplacementTexts.blocked('running');
+      if (!done.value) return ControllerTexts.computerVmSetUpMeanwhile;
       await (this.deps.forgetHost?.(LIMA_HOST) ?? Promise.resolve(false)).catch((error: unknown) => {
         // The VM is gone; the list of Devspaces in the storage of VS Code goes with the extension.
         logger.warn(`${LIMA_HOST} could not be removed from the list of Devspaces: ${errorMessage(error)}`);
@@ -287,11 +298,17 @@ export class LimaSetupCommands {
     if (await this.replacementBlocks('removal')) return;
     this.running = true;
     try {
-      await withNotificationProgress({ title: LimaSetupTexts.removing }, async () => {
-        this.deps.beforeRemove?.();
-        await setup.remove();
-      });
-      await this.deps.replacement?.discard();
+      const done = await this.whileNoReplacement(async () =>
+        withNotificationProgress({ title: LimaSetupTexts.removing }, async () => {
+          this.deps.beforeRemove?.();
+          await setup.remove();
+          await this.deps.replacement?.discard();
+        }),
+      );
+      if (done === undefined) {
+        this.running = false;
+        return;
+      }
       logger.info(LimaSetupTexts.removedToSetUpAgain);
       await this.deps.afterRemove?.();
     } catch (error) {
@@ -334,6 +351,18 @@ export class LimaSetupCommands {
     } finally {
       this.running = false;
     }
+  }
+
+  /**
+   * Runs a removal of the VM (`task`) under the lock of the replacement, so that no replacement starts meanwhile; undefined,
+   * after its message, while one runs. Never throws for the lock.
+   */
+  private async whileNoReplacement<T>(task: () => Promise<T>): Promise<{ value: T } | undefined> {
+    const { replacement } = this.deps;
+    if (replacement === undefined) return { value: await task() };
+    const done = await replacement.whileNoReplacement(task);
+    if (done === undefined) this.inform(VmReplacementTexts.blocked('running'));
+    return done;
   }
 
   /** Whether the replacement of the VM stops the flow (replacementBlock), after its message. Never throws. */

@@ -73,12 +73,13 @@ export const VmReplacementTexts = {
   notTarget: (file: string) =>
     `A VM of Devspaces was set up while its replacement waited, so Devspaces did not put the saved data of the old VM into it. The data stays in ${file}.`,
   devspacesRun: 'A devspace runs in the VM of Devspaces, so Devspaces replaces the VM at a later time of the update schedule.',
+  monitorRuns: 'The Monitor of Devspaces works in the VM now, so Devspaces replaces the VM when the Monitor has ended.',
   current: 'The VM of Devspaces has the release of Debian of this version of Devspaces.',
   /** Another flow while the replacement runs, or waits with saved data. */
   blocked: (status: Exclude<VmReplacementStatus, 'none'>) =>
     status === 'running'
       ? 'Devspaces is replacing its VM with a new VM now. Try again when that has ended.'
-      : 'The replacement of the VM of Devspaces has not ended: the new VM does not have the data of your devspaces yet. Devspaces goes on with it, and the log shows the details.',
+      : 'The replacement of the VM of Devspaces has not ended: the new VM does not have the data of your devspaces yet. Devspaces tries again by itself, at most 3 times, and then with Try Again of its error message; the log shows the details.',
 } as const;
 
 /**
@@ -123,6 +124,8 @@ export class VmReplacementWindow {
   private readonly abort = new AbortController();
   /** The message that the replacement does not go on by itself was shown in this window. */
   private stopShown = false;
+  /** The last run waited for the Monitor: the next check tries again, without a new time of the schedule. */
+  private retrySoon = false;
 
   constructor(private readonly deps: VmReplacementWindowDeps) {}
 
@@ -167,7 +170,10 @@ export class VmReplacementWindow {
       const { schedule, timeZone } = await this.deps.schedule();
       if (!cacheRunDue(scheduleOf(schedule), last, now, timeZone)) return;
       await replacement.noteCheck(now);
+      this.retrySoon = false;
       await this.run('schedule');
+      // The time of the schedule stays due while the Monitor works: its run ends within minutes.
+      if (this.retrySoon) await replacement.noteCheck(last);
     } catch (error) {
       logger.warn(`The check for a replacement of the VM of Devspaces failed: ${errorMessage(error)}`);
     }
@@ -239,6 +245,10 @@ export class VmReplacementWindow {
         return;
       case 'devspacesRun':
         if (reason === 'user') this.show('info', VmReplacementTexts.devspacesRun, []);
+        return;
+      case 'monitorRuns':
+        this.retrySoon = true;
+        if (reason === 'user') this.show('info', VmReplacementTexts.monitorRuns, []);
         return;
       case 'current':
         if (reason === 'user') this.show('info', VmReplacementTexts.current, []);

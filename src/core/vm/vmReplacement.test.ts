@@ -53,7 +53,10 @@ class FakeVm implements VmPlatform {
   restored: string | undefined;
   /** Runs at the end of setUp (for example: another window takes the lock). */
   onSetUp: (() => void) | undefined;
-  failRemove: 'no' | 'stays' | 'gone' = 'no';
+  /** `stays`: the VM stays whole; `broken`: it stays half removed and does not answer; `gone`: it is gone. */
+  failRemove: 'no' | 'stays' | 'broken' | 'gone' = 'no';
+  /** The Monitor runs in the VM (`monitor=1` of the check); `save`: it starts before the save. */
+  monitorRuns: false | 'check' | 'save' = false;
   /** `before`: no VM was created; `after`: the VM exists, but its Docker did not answer. */
   failSetUp: false | 'before' | 'after' = false;
   /** The script cannot be written into the new VM. */
@@ -76,9 +79,14 @@ class FakeVm implements VmPlatform {
     return 1000;
   }
 
+  /** The download of the pin in the folder of the replacement (`root` of the test). */
+  async downloadFile(): Promise<string | undefined> {
+    return path.join(vmReplacementPaths(root).folder, 'devspaces-vm-test.qcow2');
+  }
+
   async run(command: readonly string[], options: { input?: string; timeoutMs: number }): Promise<RunResult> {
     const ok = (stdout = ''): RunResult => ({ exitCode: 0, stdout, stderr: '', timedOut: false });
-    if (!this.present) return { exitCode: 1, stdout: '', stderr: 'no VM', timedOut: false };
+    if (!this.present || this.broken) return { exitCode: 1, stdout: '', stderr: 'no VM', timedOut: false };
     if (command[0] === 'tee') {
       if (this.teeFails) return { exitCode: 1, stdout: '', stderr: 'tee: /run/devspaces-move: read-only file system', timedOut: false };
       this.script = options.input;
@@ -90,7 +98,9 @@ class FakeVm implements VmPlatform {
     const line = `release=${this.release} target=${this.target ? 1 : 0} source=${this.source ?? '-'} restored=${this.restored ?? '-'} empty=${this.holdsDevspaces ? 0 : 1}`;
     switch (mode) {
       case 'check':
-        return ok(Number(argument) > this.release ? `${line} devspaces=${this.devspaces} bytes=${this.data.length}\n` : `${line}\n`);
+        if (Number(argument) <= this.release) return ok(`${line}\n`);
+        if (this.devspaces > 0 || this.monitorRuns === 'check') return ok(`${line} devspaces=${this.devspaces} monitor=${this.monitorRuns === 'check' ? 1 : 0}\n`);
+        return ok(`${line} devspaces=0 monitor=0 bytes=${this.data.length}\n`);
       case 'release':
         return ok(`${line}\n`);
       case 'mark':
@@ -130,9 +140,15 @@ class FakeVm implements VmPlatform {
     onProgress(1000, 1000);
   }
 
+  broken = false;
+
   async remove(): Promise<void> {
     this.calls.push('remove');
     if (this.failRemove === 'stays') throw new Error('limactl delete failed');
+    if (this.failRemove === 'broken') {
+      this.broken = true;
+      throw new Error('limactl delete removed the disk and then failed');
+    }
     this.present = false;
     if (this.failRemove === 'gone') throw new Error('the VM is gone, but limactl complained');
   }
@@ -157,7 +173,9 @@ class FakeVm implements VmPlatform {
     const data = this.data;
     const chunks = this.save === 'stall' ? [] : [data.subarray(0, 1000), data.subarray(1000, 20_000), data.subarray(20_000)];
     const result =
-      this.save === 'busy'
+      this.monitorRuns === 'save'
+        ? { stderr: 'devspaces-move busy monitor\n', exitCode: MOVE_BUSY_EXIT_CODE }
+        : this.save === 'busy'
         ? { stderr: 'devspaces-move busy\n', exitCode: MOVE_BUSY_EXIT_CODE }
         : this.save === 'exit'
           ? { stderr: 'tar: write error\ndevspaces-move failed\n', exitCode: 1 }
@@ -167,7 +185,9 @@ class FakeVm implements VmPlatform {
       // The trap of a failed save removes the token; a save that ended keeps it in the old VM.
       this.source = token;
     }
-    return fakeProcess({ chunks: this.save === 'busy' ? [] : chunks, ...result, hang: this.save === 'stall', beats: this.saveBeats });
+    const busy = this.save === 'busy' || this.monitorRuns === 'save';
+    if (busy) this.source = undefined;
+    return fakeProcess({ chunks: busy ? [] : chunks, ...result, hang: this.save === 'stall', beats: this.saveBeats });
   }
 
   private restoreProcess(expected: string | undefined, fingerprint: string | undefined): StartedByteProcess {
@@ -342,7 +362,8 @@ describe('the answers of the script', () => {
   it('reads the result line of a save and a restore', () => {
     const digest = 'a'.repeat(64);
     expect(parseMoveResult(`tar: note\ndevspaces-move saved ${digest} ${FINGERPRINT} 3 2\n`)).toEqual({ kind: 'saved', digest, fingerprint: FINGERPRINT, volumes: 3, containers: 2 });
-    expect(parseMoveResult('devspaces-move busy')).toEqual({ kind: 'busy' });
+    expect(parseMoveResult('devspaces-move busy')).toEqual({ kind: 'busy', monitor: false });
+    expect(parseMoveResult('still working\ndevspaces-move busy monitor\n')).toEqual({ kind: 'busy', monitor: true });
     expect(parseMoveResult('devspaces-move notTarget')).toEqual({ kind: 'notTarget' });
     expect(parseMoveResult('devspaces-move failed')).toEqual({ kind: 'failed' });
     expect(parseMoveResult(`devspaces-move saved ${digest} short 3 2`)).toBeUndefined();
@@ -469,10 +490,81 @@ describe('VmReplacement.run', () => {
     vm.failRemove = 'stays';
     const error = await replacement().run(progress).catch((caught: unknown) => caught);
     expect(error).toMatchObject({ saved: false });
-    expect(vm.calls).toEqual(['check 14', 'download', 'save', 'release', 'remove', 'start']);
+    // The old VM still answers with the token of the save, so it is whole.
+    expect(vm.calls).toEqual(['check 14', 'download', 'save', 'release', 'remove', 'release', 'start']);
     expect(vm.present).toBe(true);
     expect(fs.existsSync(vmReplacementPaths(root).data)).toBe(false);
     expect(readState()).toBeUndefined();
+  });
+
+  it('keeps the saved data when the removal broke the old VM halfway', async () => {
+    const before = vm.data;
+    vm.failRemove = 'broken';
+    const error = await replacement().run(progress).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ saved: true, notTarget: false });
+    expect(vm.calls).not.toContain('start');
+    expect(readState()).toMatchObject({ phase: 'saved', failures: 1 });
+    expect(fs.readFileSync(vmReplacementPaths(root).data).equals(before)).toBe(true);
+  });
+
+  it('waits for the Monitor, also when it starts before the save, and removes nothing of the old VM', async () => {
+    vm.monitorRuns = 'check';
+    expect(await replacement().run(progress)).toEqual({ kind: 'monitorRuns', from: 13, to: 14 });
+    expect(vm.calls).toEqual(['check 14']);
+    vm.monitorRuns = 'save';
+    vm.calls = [];
+    expect(await replacement().run(progress)).toEqual({ kind: 'monitorRuns', from: 13, to: 14 });
+    expect(vm.calls).toEqual(['check 14', 'download', 'save']);
+    expect(vm.present).toBe(true);
+    expect(readState()).toBeUndefined();
+  });
+
+  it('needs no space again for a download of an earlier try, and removes the downloads of earlier pins', async () => {
+    const folder = vmReplacementPaths(root).folder;
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, 'devspaces-vm-test.qcow2'), Buffer.alloc(1000));
+    fs.writeFileSync(path.join(folder, 'devspaces-vm-old.qcow2'), 'an earlier pin');
+    fs.writeFileSync(path.join(folder, 'kept-2027-01-01T00-00-00-000Z.tar'), 'kept');
+    // Just enough for the data and 1 GiB: the image is on the disk already.
+    const outcome = await replacement({ freeSpace: async () => vm.data.length + 2 ** 30 }).run(progress);
+    expect(outcome).toEqual({ kind: 'replaced', from: 13, to: 14 });
+    expect(fs.readdirSync(folder).sort()).toEqual(['kept-2027-01-01T00-00-00-000Z.tar', 'record.json']);
+  });
+
+  it('removes the download when the VM has the release of the pin already', async () => {
+    const folder = vmReplacementPaths(root).folder;
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, 'devspaces-vm-test.qcow2'), 'downloaded');
+    vm.release = 14;
+    expect(await replacement().run(progress)).toEqual({ kind: 'current', release: 14 });
+    expect(fs.readdirSync(folder)).toEqual(['record.json']);
+  });
+
+  it('ends a saved state whose data is gone, and checks the VM as usual', async () => {
+    const paths = vmReplacementPaths(root);
+    fs.mkdirSync(paths.folder, { recursive: true });
+    fs.writeFileSync(paths.state, JSON.stringify({ phase: 'saved', from: 13, to: 14, version: 'v', startedAt: 1, token: 'cd'.repeat(16), bytes: 5, sha256: '0'.repeat(64), fingerprint: FINGERPRINT }));
+    const replacing = replacement();
+    expect(await replacing.status()).toBe('none');
+    expect(await replacing.pending()).toBeUndefined();
+    expect(await replacing.run(progress)).toEqual({ kind: 'replaced', from: 13, to: 14 });
+    expect(vm.calls[0]).toBe('check 14');
+  });
+
+  it('runs a removal of the user under the lock, and refuses it while a replacement runs', async () => {
+    const replacing = replacement();
+    expect(await replacing.whileNoReplacement(async () => 'removed')).toEqual({ value: 'removed' });
+    expect(fs.existsSync(vmReplacementPaths(root).lock)).toBe(false);
+    const paths = vmReplacementPaths(root);
+    fs.mkdirSync(paths.lock, { recursive: true });
+    fs.writeFileSync(path.join(paths.lock, 'owner'), 'a replacement');
+    let ran = false;
+    expect(
+      await replacing.whileNoReplacement(async () => {
+        ran = true;
+      }),
+    ).toBeUndefined();
+    expect(ran).toBe(false);
   });
 
   it('goes on when the removal reported a failure but the old VM is gone', async () => {

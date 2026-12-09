@@ -114,6 +114,19 @@ describe('VmReplacementWindow.tick', () => {
     expect(replacement.run).not.toHaveBeenCalled();
   });
 
+  it('tries again at the next check while the Monitor works, without a new time of the schedule', async () => {
+    const before = last;
+    result = { outcome: { kind: 'monitorRuns', from: 13, to: 14 }, visible: false };
+    await replacementWindow().tick();
+    expect(replacement.run).toHaveBeenCalledTimes(1);
+    expect(replacement.noteCheck.mock.calls).toEqual([[NOW], [before]]);
+    expect(window.showInformationMessage).not.toHaveBeenCalled();
+    result = { outcome: { kind: 'replaced', from: 13, to: 14 }, visible: true };
+    await replacementWindow().tick();
+    expect(replacement.run).toHaveBeenCalledTimes(2);
+    expect(window.showInformationMessage).toHaveBeenCalledWith(VmReplacementTexts.replaced(13, 14));
+  });
+
   it('writes nothing on a computer without the VM', async () => {
     vmExists = false;
     last = undefined;

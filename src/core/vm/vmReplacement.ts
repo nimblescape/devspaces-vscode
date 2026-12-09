@@ -56,26 +56,29 @@ const LOCK_TIMINGS = { staleMs: 60_000, timeoutMs: 1_000 };
  * in an image of an earlier version of Devspaces: Devspaces writes it into the VM before each use. Modes:
  *
  *   check <release>  standard output `release=<N> target=<0|1> source=<token|-> restored=<sha256|-> empty=<0|1>`, and
- *                    when <N> is lower than <release> also `devspaces=<running devspaces> bytes=<size of the Docker data>`
- *                    (Docker must answer).
+ *                    when <N> is lower than <release> also `devspaces=<running devspaces> monitor=<0|1>` (the Monitor
+ *                    runs its work in the VM), and when neither runs `bytes=<size of the Docker data>` (Docker must
+ *                    answer).
  *   release          the same first part, without Docker: `target` is the mark of `mark`, `source` the token of the last
  *                    `save` in this VM, `restored` the SHA-256 of the last `restore` that ended well in this VM, and
  *                    `empty=1` says that the Docker data holds no container of a devspace (read from the files of Docker).
  *   save <token>     standard output: a tar archive of /var/lib/docker and /var/lib/containerd, with the owners, the
  *                    modes, the ACLs and every extended attribute (overlayfs marks its whiteouts with them). Before it,
  *                    under the lock of the package upgrade (which waits for an upgrade that runs), it ends with exit
- *                    code 3 while a devspace runs, writes <token> as the source of the save into the VM, and stops
- *                    Docker. Docker stays stopped after a save that ended well; after a failure, it starts again.
+ *                    code 3 while a devspace or the Monitor runs, writes <token> as the source of the save into the VM,
+ *                    and stops Docker. Docker stays stopped after a save that ended well, and the idle check stays
+ *                    paused until the removal of the VM or `start`; after a failure, both go on again.
  *   restore <sha256> <fingerprint>
  *                    standard input: the archive of `save`. Only in the new VM of the replacement (the mark of `mark`,
  *                    else exit code 4): it stops Docker, removes its data, unpacks the archive, checks its SHA-256,
  *                    starts Docker, checks the fingerprint, notes the SHA-256 as `restored`, and removes the mark.
  *   mark             marks the VM as the new VM of the replacement.
- *   start            starts Docker again and removes the token of the save (after a save, when the old VM stays).
+ *   start            starts Docker again, resumes the idle check, and removes the token of the save (after a save, when
+ *                    the old VM stays).
  *
  * The last line of standard error of `save` and `restore` is the result: `devspaces-move saved <sha256> <fingerprint>
  * <volumes> <containers>`, `devspaces-move restored <sha256> <fingerprint> <volumes> <containers>`, `devspaces-move
- * busy`, `devspaces-move notTarget` or `devspaces-move failed`. The fingerprint is the SHA-256 of the sorted names of the
+ * busy` (a devspace runs), `devspaces-move busy monitor`, `devspaces-move notTarget` or `devspaces-move failed`. The fingerprint is the SHA-256 of the sorted names of the
  * named volumes and of the IDs of the containers of devspaces (all states): the volumes hold the workspaces, and an
  * anonymous volume or a helper container that `--rm` removes may go with the stop of Docker. While Docker is stopped,
  * the idle check of the VM (R-VM-004) is paused (SIGSTOP), because it would stop the VM; a service of systemd resumes it
@@ -101,6 +104,7 @@ target=/var/lib/devspaces/move-target
 origin=/var/lib/devspaces/move-source
 restored=/var/lib/devspaces/move-restored
 label=nimblescape.devspaces.id
+monitor_name=devspaces-monitor
 beater=
 
 # A line on standard error every minute while the script waits without moving data (see calm). The loop holds neither
@@ -191,13 +195,19 @@ check() {
   docker_answers || fail "Docker Engine in the VM does not answer."
   running=$(timeout 60 docker ps --quiet --filter "label=$label" --filter status=running) || fail "Docker Engine in the VM did not list its containers."
   count=$(printf '%s' "$running" | grep -c .)
+  monitor=0
+  [ -n "$(timeout 60 docker ps --quiet --filter "name=^$monitor_name\\$" --filter status=running)" ] && monitor=1
+  if [ "$count" -gt 0 ] || [ "$monitor" = 1 ]; then
+    echo "$line devspaces=$count monitor=$monitor"
+    exit 0
+  fi
   bytes=0
   for name in $(folders); do
     size=$(du -sxb "/var/lib/$name" 2> /dev/null | cut -f1)
     case "$size" in ''|*[!0-9]*) size=0 ;; esac
     bytes=$((bytes + size))
   done
-  echo "$line devspaces=$count bytes=$bytes"
+  echo "$line devspaces=0 monitor=0 bytes=$bytes"
 }
 
 save() {
@@ -210,6 +220,11 @@ save() {
   if [ -n "$running" ]; then
     calm
     result busy
+    exit 3
+  fi
+  if [ -n "$(timeout 60 docker ps --quiet --filter "name=^$monitor_name\\$" --filter status=running)" ]; then
+    calm
+    result busy monitor
     exit 3
   fi
   before=$(fingerprint) || fail "Docker Engine in the VM did not list its volumes and containers."
@@ -231,7 +246,9 @@ save() {
   rm -f "$fifo" "$sum" "$code"
   [ "$status" = 0 ] || fail "tar ended with exit code $status."
   [ -n "$digest" ] || fail "The SHA-256 of the data could not be made."
-  trap 'calm; pkill -CONT -x idle 2> /dev/null' EXIT
+  # The idle check stays paused until the removal of the VM or \`start\`: it would power off the VM with Docker stopped.
+  systemctl stop "devspaces-move-guard-$$" > /dev/null 2>&1
+  trap 'calm' EXIT
   result "saved $digest $before"
 }
 
@@ -279,7 +296,7 @@ case "$mode" in
   save) save "\${2:-}" ;;
   restore) restore "\${2:-}" "\${3:-}" ;;
   mark) mkdir -p "\${target%/*}" && : > "$target" ;;
-  start) rm -f "$origin"; start_docker ;;
+  start) rm -f "$origin"; start_docker; status=$?; pkill -CONT -x idle 2> /dev/null; exit $status ;;
   *) echo "Usage: devspaces-move check|release|save <token>|restore <sha256> <fingerprint>|mark|start" >&2; exit 2 ;;
 esac
 `;
@@ -304,6 +321,8 @@ export interface VmCheck {
   empty?: boolean;
   /** The devspaces that run in the VM, when the check looked. */
   devspaces?: number;
+  /** 1 while the Monitor runs its work in the VM, when the check looked. */
+  monitor?: number;
   /** The size of the Docker data in the VM in bytes, when the check looked. */
   bytes?: number;
 }
@@ -331,8 +350,10 @@ export function parseVmCheck(stdout: string): VmCheck | undefined {
   const empty = values.get('empty');
   if (empty === '0' || empty === '1') check.empty = empty === '1';
   const devspaces = number('devspaces');
+  const monitor = number('monitor');
   const bytes = number('bytes');
   if (devspaces !== undefined) check.devspaces = devspaces;
+  if (monitor !== undefined) check.monitor = monitor;
   if (bytes !== undefined) check.bytes = bytes;
   return check;
 }
@@ -340,7 +361,8 @@ export function parseVmCheck(stdout: string): VmCheck | undefined {
 /** The result line of `save` or `restore` of the script. */
 export type MoveResult =
   | { kind: 'saved' | 'restored'; digest: string; fingerprint: string; volumes: number; containers: number }
-  | { kind: 'busy' | 'notTarget' | 'failed' };
+  | { kind: 'busy'; monitor: boolean }
+  | { kind: 'notTarget' | 'failed' };
 
 /** The last result line (`devspaces-move …`) in the error output of the script, or undefined. */
 export function parseMoveResult(stderr: string): MoveResult | undefined {
@@ -352,7 +374,8 @@ export function parseMoveResult(stderr: string): MoveResult | undefined {
   if (line === undefined) return undefined;
   const words = line.split(/\s+/).slice(1);
   const [kind] = words;
-  if (kind === 'busy' || kind === 'notTarget' || kind === 'failed') return { kind };
+  if (kind === 'busy') return { kind, monitor: words[1] === 'monitor' };
+  if (kind === 'notTarget' || kind === 'failed') return { kind };
   if (kind !== 'saved' && kind !== 'restored') return undefined;
   const [, digest, fingerprint, volumes, containers] = words;
   const hex = /^[0-9a-f]{64}$/;
@@ -461,6 +484,11 @@ export type VmReplacementStatus = 'none' | 'running' | 'pending';
 export interface VmReplacementGuard {
   status(): Promise<VmReplacementStatus>;
   discard(): Promise<void>;
+  /**
+   * Runs `task` (a removal of the VM) under the lock of the replacement, so that no replacement starts meanwhile;
+   * undefined, without running it, while a replacement runs.
+   */
+  whileNoReplacement<T>(task: () => Promise<T>): Promise<{ value: T } | undefined>;
 }
 
 /** A step of the replacement, for the progress. */
@@ -481,6 +509,8 @@ export type VmReplacementOutcome =
   | { kind: 'current'; release: number }
   /** A devspace runs in the VM: the replacement waits for the next time of the schedule. */
   | { kind: 'devspacesRun'; from: number; to: number }
+  /** The Monitor runs its work in the VM: the replacement tries again at the next check of a window. */
+  | { kind: 'monitorRuns'; from: number; to: number }
   /** This computer has too little free space for the data of the VM and the image. */
   | { kind: 'noSpace'; from: number; to: number; needed: number; free: number }
   /** Another window replaces the VM now. */
@@ -528,6 +558,8 @@ export interface VmPlatform {
   run(command: readonly string[], options: { input?: string; timeoutMs: number; signal?: AbortSignal }): Promise<RunResult>;
   /** Starts `command` as root in the VM with standard input and output as bytes. */
   startBytes(command: readonly string[]): Promise<StartedByteProcess>;
+  /** The file in the folder of the replacement that download writes, or undefined when the pin has no image. */
+  downloadFile(): Promise<string | undefined>;
   /** Downloads the file of the image of the pin to the place where setUp takes it, checked with its SHA-256. */
   download(onProgress: (received: number, total: number | undefined) => void, signal?: AbortSignal): Promise<void>;
   /** Removes the VM with everything in it. */
@@ -600,7 +632,7 @@ export class VmReplacement implements VmReplacementGuard {
   /** The unfinished replacement whose data is saved: the next try sets up the new VM with it. */
   async pending(): Promise<ReplacementState | undefined> {
     const state = await this.readState();
-    return state?.phase === 'saved' ? state : undefined;
+    return state?.phase === 'saved' && (await exists(this.paths.data)) ? state : undefined;
   }
 
   /**
@@ -619,7 +651,7 @@ export class VmReplacement implements VmReplacementGuard {
         // No lock: no replacement runs.
       }
     }
-    return state?.phase === 'saved' ? 'pending' : 'none';
+    return state?.phase === 'saved' && (await exists(this.paths.data)) ? 'pending' : 'none';
   }
 
   /**
@@ -653,6 +685,25 @@ export class VmReplacement implements VmReplacementGuard {
     }
   }
 
+  async whileNoReplacement<T>(task: () => Promise<T>): Promise<{ value: T } | undefined> {
+    let started = false;
+    try {
+      return {
+        value: await withLockFolder(
+          this.paths.lock,
+          () => {
+            started = true;
+            return task();
+          },
+          LOCK_TIMINGS,
+        ),
+      };
+    } catch (error) {
+      if (!started && error instanceof LockTimeoutError) return undefined;
+      throw error;
+    }
+  }
+
   /**
    * Removes the files of an unfinished replacement with the saved data, after the removal of the VM by the user (Remove
    * the VM…, Remove Devspaces from This Computer…), whose question said that every devspace of the VM goes. The record of
@@ -678,23 +729,44 @@ export class VmReplacement implements VmReplacementGuard {
     const { platform, logger } = this.deps;
     const state = await this.readState();
     if (state?.phase === 'saved') {
-      logger.info(`The replacement of the VM of Devspaces by Debian ${state.to} goes on: the data of the old VM is saved in ${this.paths.data}.`);
-      return progress((report) => this.finish(state, report));
+      if (await exists(this.paths.data)) {
+        logger.info(`The replacement of the VM of Devspaces by Debian ${state.to} goes on: the data of the old VM is saved in ${this.paths.data}.`);
+        return progress((report) => this.finish(state, report));
+      }
+      // Removed with the VM (discard), or by hand: nothing is left to put into a new VM.
+      logger.warn(`The saved data of the replacement of the VM is gone (${this.paths.data}), so the replacement ends.`);
+      await fs.promises.rm(this.paths.state, { force: true });
+    } else if (state !== undefined) {
+      // The save may have ended in the VM before its window wrote the state: Docker there starts again (`start` does no harm).
+      await this.dropSave('A save of the data of the VM of Devspaces did not end (its window closed)', true);
     }
-    // The save may have ended in the VM before its window wrote the state: Docker there starts again (`start` does no harm).
-    if (state !== undefined) await this.dropSave('A save of the data of the VM of Devspaces did not end (its window closed)', true);
     const to = this.targetRelease;
     if (to === undefined || (await platform.imageSize()) === undefined) return { kind: 'noImage' };
-    if (!(await platform.exists())) return { kind: 'notSetUp' };
+    const download = await platform.downloadFile();
+    if (!(await platform.exists())) {
+      await this.removeDownloads(undefined);
+      return { kind: 'notSetUp' };
+    }
+    // A download of an earlier pin, or a part of one, is of no use any more.
+    await this.removeDownloads(download);
     const check = await this.check(to);
     await this.writeRecord({ release: check.release });
-    if (check.release >= to) return { kind: 'current', release: check.release };
+    if (check.release >= to) {
+      await this.removeDownloads(undefined);
+      return { kind: 'current', release: check.release };
+    }
     const from = check.release;
     if ((check.devspaces ?? 0) > 0) {
       logger.info(`The VM of Devspaces runs Debian ${from}, and the image of this version of Devspaces has Debian ${to}. A devspace runs in the VM, so the VM is replaced at a later time of the update schedule.`);
       return { kind: 'devspacesRun', from, to };
     }
-    const needed = (check.bytes ?? 0) + ((await platform.imageSize()) ?? 0) + REPLACEMENT_RESERVE_BYTES;
+    if ((check.monitor ?? 0) > 0) {
+      logger.info(`The VM of Devspaces runs Debian ${from}, and the image of this version of Devspaces has Debian ${to}. The Monitor works in the VM, so the replacement waits until it has ended.`);
+      return { kind: 'monitorRuns', from, to };
+    }
+    // A download of an earlier try is on the disk already: it needs no more space.
+    const downloaded = download === undefined ? 0 : await fileSize(download);
+    const needed = (check.bytes ?? 0) + Math.max(0, ((await platform.imageSize()) ?? 0) - downloaded) + REPLACEMENT_RESERVE_BYTES;
     const free = await (this.deps.freeSpace ?? statfsFreeSpace)(this.deps.root);
     if (free !== undefined && free < needed) {
       logger.warn(`The VM of Devspaces stays on Debian ${from}: its replacement by Debian ${to} needs ${needed} bytes of free space in ${this.deps.root} (the Docker data of the VM, the image and 1 GiB), and ${free} bytes are free.`);
@@ -705,6 +777,7 @@ export class VmReplacement implements VmReplacementGuard {
       await this.download(report, signal);
       const saved = await this.save(from, to, check.bytes, report);
       if (saved === 'busy') return { kind: 'devspacesRun', from, to } as const;
+      if (saved === 'monitor') return { kind: 'monitorRuns', from, to } as const;
       return this.finish(saved, report);
     });
   }
@@ -714,7 +787,7 @@ export class VmReplacement implements VmReplacementGuard {
     const result = await this.script(['check', String(to)], CHECK_TIMEOUT_MS);
     const check = result.exitCode === 0 ? parseVmCheck(result.stdout) : undefined;
     if (check === undefined) throw new VmReplacementError(false, `The check of ${this.deps.platform.name} failed (${endOf(result)}): ${outputOf(result)}`);
-    if (check.release < to && (check.devspaces === undefined || check.bytes === undefined)) {
+    if (check.release < to && (check.devspaces === undefined || (check.devspaces === 0 && (check.monitor ?? 0) === 0 && check.bytes === undefined))) {
       throw new VmReplacementError(false, `The check of ${this.deps.platform.name} gave no size of its Docker data: ${outputOf(result)}`);
     }
     return check;
@@ -733,10 +806,10 @@ export class VmReplacement implements VmReplacementGuard {
 
   /**
    * `save` in the VM, into the file of the data, with its SHA-256 here and in the VM. Returns the state `saved`, or
-   * `busy` when a devspace started meanwhile. Throws a VmReplacementError (`saved` false) after the files of the save
+   * `busy` when a devspace started meanwhile, `monitor` when the Monitor did. Throws a VmReplacementError (`saved` false) after the files of the save
    * went and Docker in the old VM started again.
    */
-  private async save(from: number, to: number, total: number | undefined, report: (step: VmReplacementStep) => void): Promise<ReplacementState | 'busy'> {
+  private async save(from: number, to: number, total: number | undefined, report: (step: VmReplacementStep) => void): Promise<ReplacementState | 'busy' | 'monitor'> {
     const { logger } = this.deps;
     const version = this.deps.pinVersion ?? '';
     const token = crypto.randomBytes(16).toString('hex');
@@ -753,6 +826,11 @@ export class VmReplacement implements VmReplacementGuard {
     }
     const result = parseMoveResult(outcome.stderr);
     if (result?.kind === 'busy' && outcome.exitCode === MOVE_BUSY_EXIT_CODE) {
+      if (result.monitor) {
+        await this.dropSave('The Monitor started in the VM before its data was saved', false);
+        logger.info('The Monitor works in the VM of Devspaces, so the replacement waits until it has ended.');
+        return 'monitor';
+      }
       await this.dropSave('A devspace started in the VM before its data was saved', false);
       logger.info('A devspace started in the VM of Devspaces, so the VM is replaced at a later time of the update schedule.');
       return 'busy';
@@ -848,10 +926,12 @@ export class VmReplacement implements VmReplacementGuard {
     return this.done(state);
   }
 
-  /** The end of a replacement whose new VM has the data: the file and the state go, and the record notes the new release. */
+  /** The end of a replacement whose new VM has the data: the files go, and the record notes the new release. */
   private async done(state: ReplacementState): Promise<VmReplacementOutcome> {
     await fs.promises.rm(this.paths.data, { force: true });
     await fs.promises.rm(this.paths.state, { force: true });
+    // The setup moved the download to its place; one that it could not move is of no use any more.
+    await this.removeDownloads(undefined);
     await this.writeRecord({ release: state.to });
     this.deps.logger.info(`The VM of Devspaces runs Debian ${state.to} now, with the Docker data of the old VM (${state.volumes ?? 0} named volumes, ${state.containers ?? 0} devspace containers).`);
     return { kind: 'replaced', from: state.from, to: state.to };
@@ -877,8 +957,9 @@ export class VmReplacement implements VmReplacementGuard {
   }
 
   /**
-   * Removes the old VM. When that fails, the old VM stays the VM: Docker there starts again, and the files of the save go
-   * (VmReplacementError `saved` false).
+   * Removes the old VM. When that fails and the old VM still answers with the token of the save, it stays the VM: Docker
+   * there starts again, and the files of the save go (VmReplacementError `saved` false). When it does not answer so, the
+   * data stays for the next try (`saved` true).
    */
   private async removeOld(state: ReplacementState): Promise<void> {
     const { platform, logger } = this.deps;
@@ -887,11 +968,19 @@ export class VmReplacement implements VmReplacementGuard {
     try {
       await platform.remove();
     } catch (error) {
-      if (await platform.exists().catch(() => true)) {
-        await this.dropSave(`The old VM could not be removed (${errorMessage(error)})`, true);
-        throw new VmReplacementError(false, `The old VM of Devspaces could not be removed, so it stays the VM: ${errorMessage(error)}`);
+      if (!(await platform.exists().catch(() => true))) {
+        logger.warn(`The removal of the old VM reported a failure, but the VM is gone: ${errorMessage(error)}`);
+        return;
       }
-      logger.warn(`The removal of the old VM reported a failure, but the VM is gone: ${errorMessage(error)}`);
+      // Only an old VM that still answers with the token of the save stays the VM; one that the removal broke halfway
+      // may have lost its disk, so the saved data stays for the next try.
+      const intact = await this.release().then(
+        (vm) => vm.source !== undefined && vm.source === state.token,
+        () => false,
+      );
+      if (!intact) throw new VmReplacementError(true, `The old VM of Devspaces could not be removed completely, so the saved data stays for the next try: ${errorMessage(error)}`, this.paths.data);
+      await this.dropSave(`The old VM could not be removed (${errorMessage(error)})`, true);
+      throw new VmReplacementError(false, `The old VM of Devspaces could not be removed, so it stays the VM: ${errorMessage(error)}`);
     }
   }
 
@@ -1105,6 +1194,22 @@ export class VmReplacement implements VmReplacementGuard {
     }
   }
 
+  /**
+   * Removes the files of earlier downloads from the folder of the replacement: everything but the state, the record, the
+   * data, the kept data, and `keep` (the download of the pin). Never throws.
+   */
+  private async removeDownloads(keep: string | undefined): Promise<void> {
+    const names = await fs.promises.readdir(this.paths.folder).catch((): string[] => []);
+    const stays = new Set([path.basename(this.paths.state), path.basename(this.paths.record), path.basename(this.paths.data), ...(keep !== undefined ? [path.basename(keep)] : [])]);
+    for (const name of names) {
+      if (stays.has(name) || KEPT_FILE.test(name)) continue;
+      await fs.promises.rm(path.join(this.paths.folder, name), { recursive: true, force: true }).then(
+        () => this.deps.logger.info(`The earlier download ${name} in ${this.paths.folder} was removed.`),
+        (error: unknown) => this.deps.logger.warn(`The file ${name} in ${this.paths.folder} could not be removed: ${errorMessage(error)}`),
+      );
+    }
+  }
+
   private async readState(): Promise<ReplacementState | undefined> {
     const state = await readJson<Partial<ReplacementState>>(this.paths.state);
     if (state === undefined || (state.phase !== 'save' && state.phase !== 'saved') || typeof state.from !== 'number' || typeof state.to !== 'number') return undefined;
@@ -1140,6 +1245,20 @@ export class VmReplacement implements VmReplacementGuard {
   private stalledAfterMs(): number {
     return this.deps.stalledAfterMs ?? STALLED_AFTER_MS;
   }
+}
+
+async function exists(file: string): Promise<boolean> {
+  return fs.promises.access(file).then(
+    () => true,
+    () => false,
+  );
+}
+
+async function fileSize(file: string): Promise<number> {
+  return fs.promises.stat(file).then(
+    (stat) => stat.size,
+    () => 0,
+  );
 }
 
 function delay(ms: number): Promise<void> {

@@ -326,7 +326,14 @@ describe('the removal of the VM for Remove Devspaces from This Computer… (R-GE
 });
 
 describe('the setup and the removal of the VM during its replacement (R-VM-007)', () => {
-  const guard = (status: VmReplacementStatus) => ({ status: vi.fn(async () => status), discard: vi.fn(async () => undefined) });
+  const guard = (status: VmReplacementStatus) => ({
+    status: vi.fn(async () => status),
+    discard: vi.fn(async () => undefined),
+    // The lock of the replacement: free unless a replacement runs.
+    async whileNoReplacement<T>(task: () => Promise<T>): Promise<{ value: T } | undefined> {
+      return status === 'running' ? undefined : { value: await task() };
+    },
+  });
 
   it('sets up nothing while a replacement runs or waits with saved data', async () => {
     for (const status of ['running', 'pending'] as const) {
@@ -351,6 +358,17 @@ describe('the setup and the removal of the VM during its replacement (R-VM-007)'
     expect(pending.discard).toHaveBeenCalledTimes(1);
     expect(await commands({ replacement: pending }).removeForComputer()).toBeUndefined();
     expect(pending.discard).toHaveBeenCalledTimes(2);
+  });
+
+  it('removes nothing when a replacement took its lock while the question was open', async () => {
+    const racing = { ...guard('none'), whileNoReplacement: async () => undefined };
+    window.showWarningMessage.mockResolvedValueOnce(LimaSetupTexts.remove);
+    await commands({ replacement: racing }).remove();
+    expect(setup.remove).not.toHaveBeenCalled();
+    expect(racing.discard).not.toHaveBeenCalled();
+    expect(window.showInformationMessage).toHaveBeenCalledWith(VmReplacementTexts.blocked('running'));
+    expect(await commands({ replacement: racing }).removeForComputer()).toBe(VmReplacementTexts.blocked('running'));
+    expect(setup.remove).not.toHaveBeenCalled();
   });
 
   it('keeps the saved data when the question of Remove Devspaces from This Computer named only the files of a setup', async () => {

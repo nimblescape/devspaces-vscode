@@ -777,7 +777,14 @@ describe('the texts of the steps', () => {
 });
 
 describe('the setup and the removal of the distribution during the replacement of the VM (R-VM-007)', () => {
-  const guard = (status: VmReplacementStatus) => ({ status: vi.fn(async () => status), discard: vi.fn(async () => undefined) });
+  const guard = (status: VmReplacementStatus) => ({
+    status: vi.fn(async () => status),
+    discard: vi.fn(async () => undefined),
+    // The lock of the replacement: free unless a replacement runs.
+    async whileNoReplacement<T>(task: () => Promise<T>): Promise<{ value: T } | undefined> {
+      return status === 'running' ? undefined : { value: await task() };
+    },
+  });
 
   it('sets up nothing while a replacement runs or waits with saved data', async () => {
     for (const status of ['running', 'pending'] as const) {
@@ -807,12 +814,28 @@ describe('the setup and the removal of the distribution during the replacement o
     expect(pending.discard).toHaveBeenCalledTimes(2);
   });
 
-  it('keeps the saved data when Remove the WSL Distribution finds no distribution and so asks no question', async () => {
+  it('asks before Remove the WSL Distribution removes the saved data of a replacement without a distribution', async () => {
     registered('none');
     const pending = guard('pending');
+    // Declined: nothing goes, and the host stays.
     await commands({ replacement: pending }).remove();
-    expect(setup.removeLeftovers).toHaveBeenCalled();
+    expect(questions()).toEqual([{ message: WslSetupTexts.confirmRemove, detail: WslSetupTexts.confirmRemoveDetail(FOLDER), button: WslSetupTexts.remove }]);
+    expect(setup.removeLeftovers).not.toHaveBeenCalled();
     expect(pending.discard).not.toHaveBeenCalled();
+    // Confirmed: the saved data goes with the files of the setup.
+    window.showWarningMessage.mockResolvedValue(WslSetupTexts.remove);
+    await commands({ replacement: pending }).remove();
+    expect(setup.removeLeftovers).toHaveBeenCalledTimes(1);
+    expect(pending.discard).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks nothing and keeps any file of the replacement when no data waits and the distribution is gone', async () => {
+    registered('none');
+    const none = guard('none');
+    await commands({ replacement: none }).remove();
+    expect(questions()).toEqual([]);
+    expect(setup.removeLeftovers).toHaveBeenCalledTimes(1);
+    expect(none.discard).not.toHaveBeenCalled();
   });
 
   it('keeps the saved data when the question of Remove Devspaces from This Computer named only the files of a setup', async () => {

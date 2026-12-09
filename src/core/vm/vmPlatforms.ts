@@ -84,6 +84,7 @@ export function limaReplacementPlatform(deps: LimaReplacementPlatformDeps): VmPl
     name: 'the Lima VM of Devspaces',
     exists: () => vm.exists(),
     imageSize: async () => vmImageFile('lima', arch, deps.pin)?.size,
+    downloadFile: async () => prefetched(),
     async run(command, options): Promise<RunResult> {
       const text = plainCommand(command);
       // The VM may have stopped meanwhile (its idle check, during the download): ready() checks it anew.
@@ -164,6 +165,10 @@ export function wslReplacementPlatform(deps: WslReplacementPlatformDeps): VmPlat
     // `sure`: a distribution that cannot be told is no missing one.
     exists: async () => (await setup.registration(undefined, true)) === 'own',
     imageSize: async () => (await image())?.size,
+    downloadFile: async () => {
+      const file = await image();
+      return file === undefined ? undefined : prefetched(file.name);
+    },
     // An older wsl.exe writes its own messages in UTF-16 (wslText); the script writes ASCII.
     run: async (command, options) => {
       const result = await runner.run(wsl(), wslCommandArgs(WSL_DISTRIBUTION, command), {

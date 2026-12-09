@@ -2858,8 +2858,11 @@ export class Controller implements vscode.Disposable {
       // A Start of the user clears the removal mark of the engine first (beforeUserFlow); the reopen at startup does
       // not. Refused while Devspaces is being removed from the engine (told).
       if (options.automatic !== true && !(await this.beforeUserFlow('Start', devspace))) return;
-      // The reopen at startup also waits for the replacement of the VM, where the devspace is.
-      if (options.automatic === true && (await this.refusedWhileVmReplaced('Start', await this.currentDockerHost()))) return;
+      // The reopen at startup also waits for the replacement of the VM, when the devspace is there.
+      if (options.automatic === true) {
+        const host = await this.currentDockerHost();
+        if ((devspace === undefined || isOnDockerHost(devspace, host)) && (await this.refusedWhileVmReplaced('Start', host))) return;
+      }
       started = await this.operation(
         key,
         'Start',
