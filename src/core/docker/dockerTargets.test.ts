@@ -14,7 +14,11 @@ import {
   DockerTargets,
   NO_DOCKER_HOST_TARGET,
   UNREADABLE_DOCKER_TARGET,
+  captureOperation,
   operationDockerTarget,
+  operationOnShell,
+  operationOpenLoginOnly,
+  operationWithoutLogin,
   podmanDockerTarget,
   runWithDockerTarget,
   withoutMissingVm,
@@ -478,6 +482,39 @@ describe('DockerTargets.withOperation (an operation keeps the host it started wi
     await expect(later).resolves.toBe('');
     expect(cli.calls.find((call) => call.args[0] === 'ps')?.options.env).not.toHaveProperty('DOCKER_CONTEXT');
     expect(cli.calls.find((call) => call.args[0] === 'ps')?.options.env).not.toHaveProperty('DOCKER_HOST');
+  });
+});
+
+// Work of an operation that can end after it (the removal of a build container after the time limit of the work in the
+// background) runs as that operation again.
+describe('captureOperation', () => {
+  it('runs work as the captured operation, with its target and its options, also after that operation ended', async () => {
+    const target = remoteDockerTarget('build-box');
+    const withoutLogin = new AbortController();
+    const openLoginOnly = new AbortController();
+    let resume: ReturnType<typeof captureOperation>;
+    await runWithDockerTarget(target, async () => {
+      resume = captureOperation();
+    }, { withoutLogin, onShell: true, openLoginOnly });
+    expect(operationDockerTarget()).toBeUndefined();
+    expect(resume).toBeDefined();
+    const seen = await resume!(async () => [operationDockerTarget(), operationWithoutLogin(), operationOnShell(), operationOpenLoginOnly()]);
+    expect(seen).toEqual([target, withoutLogin, true, openLoginOnly]);
+    // Its own scope ends with `fn`: a timer that `fn` started reads the current context again.
+    let later: Promise<unknown> | undefined;
+    await resume!(async () => {
+      later = new Promise((resolve) => setTimeout(() => resolve(operationDockerTarget()), 0));
+    });
+    await expect(later).resolves.toBeUndefined();
+  });
+
+  it('captures nothing outside of an operation, and after its end', async () => {
+    expect(captureOperation()).toBeUndefined();
+    let later: Promise<unknown> | undefined;
+    await runWithDockerTarget(remoteDockerTarget('build-box'), async () => {
+      later = new Promise((resolve) => setTimeout(() => resolve(captureOperation()), 0));
+    });
+    await expect(later).resolves.toBeUndefined();
   });
 });
 

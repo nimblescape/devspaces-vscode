@@ -13,7 +13,8 @@
 // connection runs its own `wsl.exe … docker system dial-stdio`, or `ssh … lima-devspaces sudo -n docker system
 // dial-stdio`, which needs no login, so the pipe never depends on a connection of the relay. The pipe
 // lets through only the requests that the Docker calls of the extension need (extensionPipeRule, dockerPipeRules.ts), the log
-// of a container only while the setting allowContainerLogs is on.
+// of a container only while the setting allowContainerLogs is on. It ends the input of an attach after its tar archive
+// (`endTarInput`, tarEnd.ts): the build context of the build container, whose end the Docker CLI on Windows cannot send.
 // No `vscode`.
 import { randomBytes } from 'crypto';
 import type { Duplex } from 'stream';
@@ -179,7 +180,17 @@ export class HostPipes {
       try {
         // A new random address for each pipe: no other window and no other user knows it beforehand.
         const address = dockerPipeAddress((this.deps.randomId ?? (() => randomBytes(8).toString('hex')))(), platform, platform === 'win32' ? '' : this.deps.base());
-        const pipe = await DockerPipe.listen({ address, connect, requests: extensionPipeRule(() => this.deps.allowContainerLogs()), logger, name, platform, inUseWaitMs: 0 });
+        const pipe = await DockerPipe.listen({
+          address,
+          connect,
+          requests: extensionPipeRule(() => this.deps.allowContainerLogs()),
+          // The build context of the build container: the Docker CLI on Windows cannot end it through the pipe (tarEnd.ts).
+          endTarInput: true,
+          logger,
+          name,
+          platform,
+          inUseWaitMs: 0,
+        });
         this.vmFailedAt.delete(host);
         if (this.disposed) pipe.close();
         else entry.pipe = pipe;

@@ -82,7 +82,8 @@ export const PROXY_BUILD_ARG_NAMES: readonly string[] = ['HTTP_PROXY', 'HTTPS_PR
 
 /**
  * The arguments of `docker run` of a build in a container of the build image `image` on the engine: the build context
- * as a tar archive on its standard input (`-`, contextTar), the Docker socket of the engine (`socket`, a path on the
+ * as a tar archive on its standard input (`-`, contextTar; through the Docker pipe of the extension, the pipe ends that
+ * input after the archive, because the Docker CLI on Windows cannot end it there, tarEnd.ts), the Docker socket of the engine (`socket`, a path on the
  * computer of the engine) at /var/run/docker.sock, where buildx finds it. The container has no log of the engine
  * (`--log-driver none`), no network (buildx talks only to the socket; the engine pulled the base images before),
  * no capabilities, `no-new-privileges`, and `--rm`. buildx

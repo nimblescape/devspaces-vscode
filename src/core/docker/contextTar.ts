@@ -7,7 +7,9 @@
 // buildxImage.ts), whose buildx gets the context through `docker run -i`. Only the files at the top of the folder (the folder
 // of the helper image has only its Dockerfile), each with the mode 0755 and the time 0, so that the same files give
 // the same archive. The mode is the one that the Docker CLI on Windows gives every file of a context that it sends to an
-// engine on Linux (Windows has no such mode), so the image is the same as from that Docker CLI. No `vscode`.
+// engine on Linux (Windows has no such mode), so the image is the same as from that Docker CLI. The archive ends with
+// its two empty blocks and nothing after them: the Docker pipe of the extension ends the input there (tarEnd.ts),
+// because the Docker CLI on Windows cannot end it through the pipe. No `vscode`.
 import * as fs from 'fs';
 import * as path from 'path';
 

@@ -40,6 +40,8 @@ function failed(exitCode: number, stderr: string): RunResult {
 const missing = (reference: string): RunResult => failed(1, `Error response from daemon: No such image: ${reference}\n`);
 
 interface Call {
+  /** The Docker CLI that ran the call. */
+  file: string;
   args: string[];
   options: RunOptions;
 }
@@ -51,8 +53,8 @@ interface Call {
 function runnerOf(handler: (call: Call) => RunResult | Promise<RunResult> | undefined = () => undefined): { runner: ProcessRunner; calls: Call[] } {
   const calls: Call[] = [];
   const runner: ProcessRunner = {
-    async run(_file: string, args: readonly string[], options: RunOptions = {}): Promise<RunResult> {
-      const call = { args: [...args], options };
+    async run(file: string, args: readonly string[], options: RunOptions = {}): Promise<RunResult> {
+      const call = { file, args: [...args], options };
       calls.push(call);
       const answer = await handler(call);
       if (answer !== undefined) return answer;
@@ -284,6 +286,34 @@ describe('BootstrapDocker.buildImage in a container of the build image', () => {
     const name = containerName(calls.find(isRun) as Call);
     await vi.waitFor(() => expect(warnings).toEqual([`The build container ${name} could not be removed, so its build may go on: Cannot connect to the Docker daemon`]));
     expect(calls.some(isClassicBuild)).toBe(false);
+  });
+
+  it('removes the container on the engine of the build with the Docker CLI of Devspaces also after the end of its operation', async () => {
+    // The time limit of the work in the background ends the operation while the build still runs; its failure, and the
+    // removal of its container, come after that. This computer has no Docker CLI of its own.
+    let endRun: (result: RunResult) => void = () => {};
+    let runStarted: () => void = () => {};
+    const started = new Promise<void>((resolve) => (runStarted = resolve));
+    const { runner, calls } = runnerOf((call) => {
+      if (!isRun(call)) return undefined;
+      runStarted();
+      return new Promise<RunResult>((resolve) => (endRun = resolve));
+    });
+    const { logger, warnings } = recordingLogger();
+    const docker = new BootstrapDocker(runner, undefined, { PATH: '/usr/bin' }, logger, 'win32', { dockerPipe, ownCli: () => 'C:\\Devspaces\\docker.exe' });
+    let build: Promise<unknown> = Promise.resolve();
+    await runWithDockerTarget(WSL, async () => {
+      build = docker.buildImage(buildOptions()).catch((caught: unknown) => caught);
+      await started;
+    });
+    endRun(failed(1, 'ERROR: failed to build: Canceled: context canceled\n'));
+    expect(await build).toBeInstanceOf(CommandError);
+    const name = containerName(calls.find(isRun) as Call);
+    await vi.waitFor(() => expect(calls.filter(isRemoval).map((call) => call.args)).toEqual([['rm', '-f', name]]));
+    const removal = calls.find(isRemoval) as Call;
+    expect(removal.file).toBe('C:\\Devspaces\\docker.exe');
+    expect(removal.options.env).toMatchObject({ DOCKER_HOST: PIPE });
+    expect(warnings).toEqual([]);
   });
 
   it('removes the container again after a cancel that came before Docker created it', async () => {

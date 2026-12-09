@@ -7,9 +7,12 @@
 // on the connection (keep-alive), with their bodies (a length, or chunked), and decides about each request before any
 // byte of it goes on. A request that takes the connection over (an exec or an attach: `Upgrade`) holds the next bytes
 // of the client until the answer of the engine: after `101` they are those of the program in the container and go on
-// as they come; after any other answer the connection takes no further request. No `vscode`.
+// as they come; after any other answer the connection takes no further request. With `endTarInput` (the pipe of the
+// extension), the input of an attach that is a tar archive ends after the end of the archive (tarEnd.ts): the Docker
+// CLI on Windows cannot tell a named pipe of Node.js the end of its input. No `vscode`.
 import type * as net from 'net';
 import { Duplex } from 'stream';
+import { TarEndFinder } from './tarEnd';
 
 /** One request of a Docker client: its method and its path without the version of the API and without the query. */
 export interface DockerRequest {
@@ -55,12 +58,18 @@ type State =
   /** After the request of a takeover: the bytes of the client wait for the answer of the engine. */
   | { kind: 'takeover'; held: Buffer[] }
   | { kind: 'raw' }
-  /** The engine refused a takeover: the connection takes no further request. */
+  /** After the takeover of an attach with input (`endTarInput`): every byte goes on, until the end of its tar archive. */
+  | { kind: 'tar'; finder: TarEndFinder }
+  /** The engine refused a takeover, or the input of an attach ended with its archive: the client sends nothing more on. */
   | { kind: 'ended' }
   | { kind: 'refused' };
 
+/** The path of the attach of a container, which takes the connection over. */
+const ATTACH_PATH = /^\/containers\/[^/]+\/attach$/;
 /** The paths of the Docker API that take the connection over (hijack): the engine answers with `101` to `Upgrade`. */
-const HIJACK_PATHS = [/^\/exec\/[^/]+\/start$/, /^\/containers\/[^/]+\/attach$/];
+const HIJACK_PATHS = [/^\/exec\/[^/]+\/start$/, ATTACH_PATH];
+/** The query of an attach that sends the input of the client to the container (`docker run -i`, `docker attach`). */
+const STDIN_QUERY = /(?:^|&)stdin=(?:1|true)(?:&|$)/i;
 
 /** The request line of HTTP/1.x: the method, the target, the version. */
 const REQUEST_LINE = /^([A-Z]{1,16}) (\S+) HTTP\/1\.[01]$/;
@@ -83,6 +92,16 @@ export function requestText(request: DockerRequest): string {
   return text.length > 200 ? `${text.slice(0, 200)}…` : text;
 }
 
+/** Options of DockerRequestParser and FilteredConnection. */
+export interface DockerRequestOptions {
+  /**
+   * The input of an attach with `stdin` ends after the end of its tar archive (TarEndFinder): the parser gives `end`
+   * there, and drops what the client sends after it. Input that is not a tar archive goes on as it comes. For the pipe
+   * of the extension, whose only such input is the build context of the build container (buildxImage.ts).
+   */
+  endTarInput?: boolean;
+}
+
 /**
  * The parser of the requests of one connection. `rule` decides about each request. Not for the answers of the engine:
  * they go back to the client as they come; only the status of the answer to a takeover is given to `answer`.
@@ -95,12 +114,24 @@ export class DockerRequestParser {
   private awaiting = false;
   /** The requests of the connection that went on. */
   private requests = 0;
+  /** The takeover is an attach with input whose tar archive ends it (`endTarInput`). */
+  private tarTakeover = false;
+  /** The bytes of the tar archive of an input that ended with its archive (for the log), else undefined. */
+  private tarEnd: number | undefined;
 
-  constructor(private readonly rule: DockerRequestRule) {}
+  constructor(
+    private readonly rule: DockerRequestRule,
+    private readonly options: DockerRequestOptions = {},
+  ) {}
 
-  /** True after a request took the connection over: every byte goes on as it comes. */
+  /** True after a request took the connection over: every byte goes on as it comes (an input with a tar: until its end). */
   get passthrough(): boolean {
-    return this.state.kind === 'raw';
+    return this.state.kind === 'raw' || this.state.kind === 'tar';
+  }
+
+  /** The bytes of the tar archive after which the input of an attach ended (`endTarInput`), else undefined. */
+  get tarInputBytes(): number | undefined {
+    return this.tarEnd;
   }
 
   /** True while a takeover waits for the status of the answer of the engine (answer). */
@@ -124,6 +155,19 @@ export class DockerRequestParser {
         case 'raw':
           forward.push(data);
           return { forward };
+        case 'tar': {
+          const found = state.finder.push(data);
+          if (found.kind !== 'end') {
+            if (found.kind === 'notTar') this.state = { kind: 'raw' };
+            forward.push(data);
+            return { forward };
+          }
+          // What the client sends after the archive is dropped: the input of the container ends with it.
+          forward.push(data.subarray(0, found.at));
+          this.state = { kind: 'ended' };
+          this.tarEnd = state.finder.bytes;
+          return { forward, end: true };
+        }
         case 'refused':
         case 'ended':
           return { forward };
@@ -204,6 +248,7 @@ export class DockerRequestParser {
           if (takeover) {
             this.awaiting = true;
             this.takeoverAnswer = undefined;
+            this.tarTakeover = this.options.endTarInput === true && ATTACH_PATH.test(parsed.request.path) && STDIN_QUERY.test(parsed.query);
           }
           const length = parsed.headers.get('content-length');
           const left = length === undefined ? 0 : Number(length);
@@ -236,8 +281,15 @@ export class DockerRequestParser {
       this.state = { kind: 'ended' };
       return { forward: [], end: true };
     }
-    this.state = { kind: 'raw' };
-    return { forward: state.held };
+    this.state = this.passthroughState();
+    if (this.state.kind === 'raw' || state.held.length === 0) return { forward: state.held };
+    // The bytes that waited can hold the end of the archive already.
+    return this.push(Buffer.concat(state.held));
+  }
+
+  /** The state after the takeover of the engine: `tar` for an attach with input whose archive ends it, else `raw`. */
+  private passthroughState(): State {
+    return this.tarTakeover ? { kind: 'tar', finder: new TarEndFinder() } : { kind: 'raw' };
   }
 
   /**
@@ -255,7 +307,7 @@ export class DockerRequestParser {
       this.state = { kind: 'takeover', held: [] };
       return {};
     }
-    this.state = this.takeoverAnswer ? { kind: 'raw' } : { kind: 'ended' };
+    this.state = this.takeoverAnswer ? this.passthroughState() : { kind: 'ended' };
     return this.takeoverAnswer ? {} : { end: true };
   }
 
@@ -271,8 +323,11 @@ function isTakeover(headers: ReadonlyMap<string, string>): boolean {
   return headers.has('upgrade') || /(^|,)\s*upgrade\s*(,|$)/i.test(headers.get('connection') ?? '');
 }
 
-/** The request and its headers (names in lower case) from the head `text`, or the reason why it is not valid. */
-function parseHead(text: string): { request: DockerRequest; headers: Map<string, string> } | string {
+/**
+ * The request, its query (without `?`, empty without one) and its headers (names in lower case) from the head `text`, or
+ * the reason why it is not valid.
+ */
+function parseHead(text: string): { request: DockerRequest; query: string; headers: Map<string, string> } | string {
   const lines = text.slice(0, -4).split('\r\n');
   // A CR or LF alone (or a NUL) ends a line for some HTTP servers: the engine could read two requests where this parser
   // reads one.
@@ -291,7 +346,8 @@ function parseHead(text: string): { request: DockerRequest; headers: Map<string,
     if (headers.has(name) && (name === 'content-length' || name === 'transfer-encoding')) return `the request has two ${name} headers`;
     headers.set(name, value);
   }
-  return { request: { method: match[1], path }, headers };
+  const query = match[2].indexOf('?');
+  return { request: { method: match[1], path }, query: query < 0 ? '' : match[2].slice(query + 1), headers };
 }
 
 /** Why the body of the request cannot be followed, or undefined: a length, a chunked body, or none. */
@@ -334,19 +390,25 @@ export class FilteredConnection extends Duplex {
   /** The client ended while its bytes waited for the answer to a takeover: its direction ends after them. */
   private endAfterAnswer = false;
 
+  private readonly refusedCloseMs: number;
+  private readonly onTarInputEnd: ((bytes: number) => void) | undefined;
+
   /**
    * `name` names the pipe in the answer to a refused request (`the extension on build-box`, or the container of the
-   * window).
+   * window). With `endTarInput` (DockerRequestOptions), `onTarInputEnd` is called with the bytes of the archive when the
+   * input of an attach ended after it.
    */
   constructor(
     private readonly socket: net.Socket,
     rule: DockerRequestRule,
     private readonly name: string,
     private readonly onRefused: (request: RefusedDockerRequest) => void,
-    private readonly refusedCloseMs = REFUSED_CLOSE_MS,
+    options: DockerRequestOptions & { refusedCloseMs?: number; onTarInputEnd?: (bytes: number) => void } = {},
   ) {
     super({ allowHalfOpen: true });
-    this.parser = new DockerRequestParser(rule);
+    this.refusedCloseMs = options.refusedCloseMs ?? REFUSED_CLOSE_MS;
+    this.onTarInputEnd = options.onTarInputEnd;
+    this.parser = new DockerRequestParser(rule, { endTarInput: options.endTarInput });
     // bridgeStream and processDockerDial report the errors of the connection; without a listener, an error would end
     // the extension host.
     this.on('error', () => {});
@@ -400,7 +462,11 @@ export class FilteredConnection extends Duplex {
       if (!this.push(bytes)) this.socket.pause();
     }
     if (parsed.refused !== undefined) this.refuse(parsed.refused);
-    else if (parsed.end === true) this.endClient();
+    else if (parsed.end === true) {
+      const tarBytes = this.parser.tarInputBytes;
+      if (tarBytes !== undefined && !this.endedClient) this.onTarInputEnd?.(tarBytes);
+      this.endClient();
+    }
   }
 
   /** The direction of the client ends: its end, or the refusal of a takeover by the engine. */

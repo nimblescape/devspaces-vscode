@@ -140,6 +140,36 @@ export async function runWithDockerTarget<T>(
   }
 }
 
+/** Runs `fn` as the operation that captureOperation captured. */
+export type OperationRunner = <T>(fn: () => Promise<T>) => Promise<T>;
+
+/**
+ * The operation that runs now, for work of it that can end after it: the returned function runs `fn` as an operation
+ * on the same target with the same options (`withoutLogin`, `onShell`, `openLoginOnly`), also after this operation
+ * ended. For the removal of a build container after its build (BootstrapDocker.removeBuildContainer), which can come
+ * after the time limit of the work in the background ended the operation: without it, the removal would go to the
+ * Docker of this computer. Undefined outside of an operation (`fn` then reads the current context itself).
+ */
+export function captureOperation(): OperationRunner | undefined {
+  const scope = operationTargets.getStore();
+  if (scope?.active !== true) return undefined;
+  const { target, withoutLogin, onShell, openLoginOnly } = scope;
+  return async <T>(fn: () => Promise<T>): Promise<T> => {
+    const resumed: OperationScope = {
+      target,
+      active: true,
+      ...(withoutLogin !== undefined ? { withoutLogin } : {}),
+      ...(onShell === true ? { onShell } : {}),
+      ...(openLoginOnly !== undefined ? { openLoginOnly } : {}),
+    };
+    try {
+      return await operationTargets.run(resumed, fn);
+    } finally {
+      resumed.active = false;
+    }
+  };
+}
+
 /** Time limit of `docker context inspect` (it reads only local files; the daemon is not asked). */
 export const CONTEXT_INSPECT_TIMEOUT_MS = 15_000;
 

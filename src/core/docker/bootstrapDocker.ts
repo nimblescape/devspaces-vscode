@@ -42,7 +42,7 @@ import { isContainerLogCall } from '../hosts/monitorLog';
 import { isVolumeReaderCall } from '../hosts/volumeReader';
 import { isContentReaderCall } from '../hosts/contentReader';
 import { isWorkerLogReaderCall } from '../hosts/workerLogReader';
-import { operationDockerTarget, operationOnShell, operationOpenLoginOnly, operationWithoutLogin, outsideOperation } from './dockerTargets';
+import { captureOperation, operationDockerTarget, operationOnShell, operationOpenLoginOnly, operationWithoutLogin, outsideOperation, type OperationRunner } from './dockerTargets';
 import { isRecord } from '../valueChecks';
 
 /** Result of `docker info`. */
@@ -1008,6 +1008,9 @@ export class BootstrapDocker {
     const buildx = await this.buildxImage(output.signal);
     if (buildx === undefined) return false;
     const target = operationDockerTarget();
+    // The removal of the container can come after the end of the operation (the time limit of the work in the
+    // background): it goes to the engine of the build all the same.
+    const within = captureOperation();
     let socket: string;
     try {
       socket = (await this.engineSocket?.(target)) ?? HELPER_DOCKER_SOCKET;
@@ -1024,11 +1027,11 @@ export class BootstrapDocker {
       result = await this.run(args, { ...output, input: context });
     } catch (error) {
       // A cancel can come before the Docker CLI created the container.
-      this.removeBuildContainer(name, isAbortError(error));
+      this.removeBuildContainer(name, within, isAbortError(error));
       throw error;
     }
     if (result.exitCode === 0) return true;
-    this.removeBuildContainer(name);
+    this.removeBuildContainer(name, within);
     if (result.exitCode === DOCKER_RUN_FAILED_EXIT_CODE && !result.timedOut) {
       this.logger.warn(`Docker could not run the build container ${name}, ${fallback}: ${result.stderr.trim().slice(-500)}`);
       return false;
@@ -1099,18 +1102,21 @@ export class BootstrapDocker {
 
   /**
    * `docker rm -f <name>` of a build container in the background, after a cancel or a failure of its `docker run`: the
-   * build in it stops. A container that is not there (its `--rm`, or a cancel before its creation) is no failure; then
-   * a second `docker rm -f` follows after BUILD_CONTAINER_REMOVE_AGAIN_MS when `again` is set (a cancel), for a
-   * container that the Docker CLI created after the first one. Another failure is logged.
+   * build in it stops. It runs within the operation of the build (`within`, captureOperation), also when that operation
+   * ended meanwhile, so that it reaches the same engine with the same Docker CLI. A container that is not there (its
+   * `--rm`, or a cancel before its creation) is no failure; then a second `docker rm -f` follows after
+   * BUILD_CONTAINER_REMOVE_AGAIN_MS when `again` is set (a cancel), for a container that the Docker CLI created after
+   * the first one. Another failure is logged.
    */
-  private removeBuildContainer(name: string, again = false): void {
+  private removeBuildContainer(name: string, within: OperationRunner | undefined, again = false): void {
     const failed = (detail: string): void => this.logger.warn(`The build container ${name} could not be removed, so its build may go on: ${detail}`);
-    this.run(['rm', '-f', name], { timeoutMs: BUILD_CONTAINER_REMOVE_TIMEOUT_MS }).then(
+    const remove = (): Promise<RunResult> => this.run(['rm', '-f', name], { timeoutMs: BUILD_CONTAINER_REMOVE_TIMEOUT_MS });
+    (within !== undefined ? within(remove) : remove()).then(
       (result) => {
         if (result.exitCode === 0) return;
         // Gone already, or its `--rm` removes it now.
         if (!result.timedOut && /no such container|removal of container .* is already in progress/i.test(result.stderr)) {
-          if (again) setTimeout(() => this.removeBuildContainer(name), BUILD_CONTAINER_REMOVE_AGAIN_MS).unref();
+          if (again) setTimeout(() => this.removeBuildContainer(name, within), BUILD_CONTAINER_REMOVE_AGAIN_MS).unref();
           return;
         }
         failed(result.timedOut ? 'no answer within the time limit' : result.stderr.trim());

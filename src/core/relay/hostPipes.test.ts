@@ -10,6 +10,7 @@ import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { contextTar } from '../docker/contextTar';
 import { WSL_HOST } from '../docker/dockerHost';
 import { NodeProcessRunner } from '../process';
 import { silentLogger, type Logger } from '../ports';
@@ -244,6 +245,36 @@ describe('HostPipes', () => {
     dialStdio.mockReturnValue(undefined);
     await expect(roundTrip(address.path, ping('y'))).resolves.toBe('');
     expect(log.lines.at(-1)).toBe(`warn The Docker pipe of the extension on ${WSL_HOST} could not reach the Docker engine: wsl.exe was not found`);
+  });
+
+  it('ends the input of an attach after its tar archive, for the build in a container whose Docker CLI on Windows cannot end it', async () => {
+    const runner = new NodeProcessRunner();
+    const folder = base();
+    const address = dockerPipeAddress(ID, 'linux', folder);
+    // The engine behind `docker system dial-stdio`: it takes the attach over, and answers only after the end of the input.
+    const engine = [
+      "let got = Buffer.alloc(0); let upgraded = false;",
+      "process.stdin.on('data', (chunk) => { got = Buffer.concat([got, chunk]); if (!upgraded && got.includes('\\r\\n\\r\\n')) { upgraded = true; process.stdout.write('HTTP/1.1 101 UPGRADED\\r\\n\\r\\n'); } });",
+      "process.stdin.on('end', () => process.stdout.write('built from ' + (got.length - got.indexOf('\\r\\n\\r\\n') - 4) + ' bytes'));",
+    ].join('\n');
+    const dialStdio = vi.fn<HostPipesDeps['dialStdio']>(() => runner.startBytes(process.execPath, ['-e', engine]));
+    const log = logger();
+    const hostPipes = pipes({ base: () => folder, logger: log, dialStdio });
+    await hostPipes.serve(WSL_HOST);
+    const context = path.join(folder, 'context');
+    fs.mkdirSync(context);
+    fs.writeFileSync(path.join(context, 'Dockerfile'), 'FROM debian:trixie-slim\n');
+    const archive = await contextTar(context);
+    const client = net.connect({ path: address.path, allowHalfOpen: true });
+    cleanups.push(() => client.destroy());
+    let answer = '';
+    client.on('data', (chunk: Buffer) => (answer += chunk.toString()));
+    client.write('POST /v1.56/containers/0123abcd/attach?stderr=1&stdin=1&stdout=1&stream=1 HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n');
+    await vi.waitFor(() => expect(answer).toContain('101 UPGRADED'));
+    // As the Docker CLI on Windows: the archive, and no end of its direction.
+    client.write(archive);
+    await vi.waitFor(() => expect(answer).toContain(`built from ${archive.length} bytes`), { timeout: 5_000 });
+    expect(log.lines).toContain(`info The Docker pipe of the extension on ${WSL_HOST} ended the input of an attach after its tar archive of ${archive.length} bytes.`);
   });
 
   it('lets every serve that comes while the pipe starts to listen wait for it', async () => {
