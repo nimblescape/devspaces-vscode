@@ -137,6 +137,8 @@ export class VmReplacementWindow {
   private retrySoon = false;
   /** When the run for a file of the state that cannot be read or is damaged last ran in this window (then once an hour). */
   private unreadableRunAt: number | undefined;
+  /** The message that the state cannot be read was shown in this window. */
+  private unreadableShown = false;
   /** Until this time, the VM counts as missing (VM_REPLACEMENT_NO_VM_MS after the last answer that it does not exist). */
   private noVmUntil = 0;
 
@@ -183,6 +185,7 @@ export class VmReplacementWindow {
         return await this.run('pending');
       }
       this.unreadableRunAt = undefined;
+      this.unreadableShown = false;
       if (!(await replacement.due())) return;
       const now = this.now();
       // A computer without the VM (for example with a remote host only) gets no files of the replacement. A VM that the
@@ -248,8 +251,14 @@ export class VmReplacementWindow {
         return;
       }
       logger.error('The replacement of the VM of Devspaces failed.', error);
-      // A failure before anything changed is only logged, unless the user asked.
+      // A failure before anything changed is only logged, unless the user asked; so is a try that the next check repeats.
       if (!visible && reason !== 'user' && !(error instanceof VmReplacementError && error.saved)) return;
+      if (reason !== 'user' && error instanceof VmReplacementError && error.quiet) return;
+      // The message of a state that cannot be read comes once per window; its runs each hour are only logged.
+      if (reason !== 'user' && error instanceof VmReplacementError && error.unreadable) {
+        if (this.unreadableShown) return;
+        this.unreadableShown = true;
+      }
       if (error instanceof VmReplacementError && error.saved) {
         const pending = await replacement.pending().catch(() => undefined);
         this.showNotFinished(error, (pending?.failures ?? MAX_AUTOMATIC_TRIES) < MAX_AUTOMATIC_TRIES);

@@ -164,6 +164,8 @@ describe('VmReplacementWindow.tick', () => {
     clock = NOW + VM_REPLACEMENT_UNREADABLE_RETRY_MS;
     await checking.tick();
     expect(replacement.run).toHaveBeenCalledTimes(2);
+    // Its message only once per window.
+    expect(window.showErrorMessage).toHaveBeenCalledTimes(1);
     expect(replacement.noteCheck).not.toHaveBeenCalled();
     expect(window.showErrorMessage).toHaveBeenCalledWith(VmReplacementTexts.unreadable(DATA), Actions.tryAgain, Actions.showDetails);
     // Later, saved data that waits for Try Again after the automatic tries still gets its message.
@@ -246,6 +248,15 @@ describe('VmReplacementWindow.tick', () => {
     await settle();
     await settle();
     expect(replacement.run).toHaveBeenCalledTimes(2);
+  });
+
+  it('only logs a try that the next check repeats by itself, unless the user asked', async () => {
+    result = { error: new VmReplacementError(true, 'data.tar is held', DATA, false, false, true), visible: true };
+    pending = { phase: 'saved', from: 13, to: 14, version: 'v', startedAt: 1, failures: 1 };
+    await replacementWindow().tick();
+    expect(window.showErrorMessage).not.toHaveBeenCalled();
+    await replacementWindow().tryAgain();
+    expect(window.showErrorMessage).toHaveBeenCalledTimes(1);
   });
 
   it('names a VM that it did not set up, without Try Again', async () => {

@@ -701,11 +701,14 @@ describe('VmReplacement.run', () => {
       return rename(from, to);
     });
     try {
-      const error = await replacement().run(progress).catch((caught: unknown) => caught);
-      expect(error).toMatchObject({ saved: true, notTarget: false, file: paths.data });
-      expect(await replacement().status()).toBe('pending');
-      // A failed try: after the automatic tries, only Try Again goes on.
-      expect(readState()).toMatchObject({ failures: 1 });
+      // Quiet tries first, which change no VM; from the MAX_AUTOMATIC_TRIES-th on, a failed try with its message.
+      for (let keepFailures = 1; keepFailures <= MAX_AUTOMATIC_TRIES; keepFailures++) {
+        const error = await replacement().run(progress).catch((caught: unknown) => caught);
+        expect(error).toMatchObject({ saved: true, notTarget: false, file: paths.data, quiet: keepFailures < MAX_AUTOMATIC_TRIES });
+        expect(await replacement().status()).toBe('pending');
+        expect(readState()).toMatchObject({ keepFailures });
+        expect(readState()?.failures).toBe(keepFailures < MAX_AUTOMATIC_TRIES ? undefined : 1);
+      }
     } finally {
       spy.mockRestore();
     }
