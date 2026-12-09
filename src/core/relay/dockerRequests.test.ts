@@ -9,7 +9,18 @@ import * as net from 'net';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DockerRequestParser, FilteredConnection, dockerRequestPath, refusalResponse, requestText, type DockerRequest, type ParsedBytes, type RefusedDockerRequest } from './dockerRequests';
+import { contextTar } from '../docker/contextTar';
+import {
+  DockerRequestParser,
+  FilteredConnection,
+  dockerRequestPath,
+  refusalResponse,
+  requestText,
+  type DockerRequest,
+  type DockerRequestOptions,
+  type ParsedBytes,
+  type RefusedDockerRequest,
+} from './dockerRequests';
 
 const cleanups: (() => void)[] = [];
 
@@ -28,6 +39,17 @@ function recordingRule(): { seen: string[]; rule: (request: DockerRequest) => st
     },
   };
 }
+
+/** A build context as `docker run -i` of the build container sends it: a tar archive (contextTar) with a Dockerfile. */
+async function buildContext(): Promise<Buffer> {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'filter-context-'));
+  cleanups.push(() => fs.rmSync(folder, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(folder, 'Dockerfile'), `FROM debian:trixie-slim\nRUN echo ${'x'.repeat(900)}\n`);
+  return contextTar(folder);
+}
+
+/** The attach of `docker run -i`: with the input of the client (`stdin=1`). */
+const ATTACH_WITH_INPUT = 'POST /v1.56/containers/0123abcd/attach?stderr=1&stdin=1&stdout=1&stream=1 HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n';
 
 /** The bytes that `parsed` lets go on, as text. */
 function text(parsed: ParsedBytes): string {
@@ -174,6 +196,46 @@ describe('DockerRequestParser', () => {
     expect(parser.awaitingAnswer).toBe(true);
     expect(parser.answer(false).end).toBe(true);
   });
+
+  it('ends the input of an attach after the end of its tar archive with endTarInput, and drops what comes after it', async () => {
+    const archive = await buildContext();
+    const parser = new DockerRequestParser(() => undefined, { endTarInput: true });
+    expect(text(parser.push(Buffer.from(ATTACH_WITH_INPUT)))).toBe(ATTACH_WITH_INPUT);
+    expect(parser.answer(true)).toEqual({ forward: [] });
+    expect(parser.passthrough).toBe(true);
+    const first = parser.push(archive.subarray(0, 700));
+    expect(first).toEqual({ forward: [archive.subarray(0, 700)] });
+    const rest = parser.push(Buffer.concat([archive.subarray(700), Buffer.from('after the archive')]));
+    expect(rest.end).toBe(true);
+    expect(Buffer.concat(rest.forward)).toEqual(archive.subarray(700));
+    expect(parser.tarInputBytes).toBe(archive.length);
+    expect(parser.push(Buffer.from('later')).forward).toEqual([]);
+  });
+
+  it('ends the input of an attach also when its whole archive came before the answer 101', async () => {
+    const archive = await buildContext();
+    const parser = new DockerRequestParser(() => undefined, { endTarInput: true });
+    expect(text(parser.push(Buffer.concat([Buffer.from(ATTACH_WITH_INPUT), archive])))).toBe(ATTACH_WITH_INPUT);
+    const answered = parser.answer(true);
+    expect(answered.end).toBe(true);
+    expect(Buffer.concat(answered.forward)).toEqual(archive);
+  });
+
+  it.each<[string, DockerRequestOptions, string, 'archive' | 'text']>([
+    ['without endTarInput', {}, ATTACH_WITH_INPUT, 'archive'],
+    ['for an attach without input', { endTarInput: true }, ATTACH_WITH_INPUT.replace('stdin=1&', ''), 'archive'],
+    ['for an exec', { endTarInput: true }, 'POST /v1.56/exec/abc/start HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: tcp\r\nContent-Length: 2\r\n\r\n{}', 'archive'],
+    ['for input that is no tar archive', { endTarInput: true }, ATTACH_WITH_INPUT, 'text'],
+  ])('leaves the input as it is %s', async (_name, options, head, kind) => {
+    const input = kind === 'archive' ? await buildContext() : Buffer.from('line of a program\n'.repeat(100));
+    const parser = new DockerRequestParser(() => undefined, options);
+    parser.push(Buffer.from(head));
+    parser.answer(true);
+    const parsed = parser.push(Buffer.concat([input, Buffer.from('more input')]));
+    expect(parsed.end).toBeUndefined();
+    expect(Buffer.concat(parsed.forward)).toEqual(Buffer.concat([input, Buffer.from('more input')]));
+    expect(parser.tarInputBytes).toBeUndefined();
+  });
 });
 
 describe('FilteredConnection', () => {
@@ -190,6 +252,7 @@ describe('FilteredConnection', () => {
   async function setup(
     engine: (socket: net.Socket, received: () => string) => void,
     rule: (request: DockerRequest) => string | undefined = recordingRule().rule,
+    options: DockerRequestOptions & { onTarInputEnd?: (bytes: number) => void } = {},
   ): Promise<{ client: net.Socket; engineGot: () => string; refusals: RefusedDockerRequest[]; closed: Promise<void> }> {
     const dir = folder();
     const enginePath = path.join(dir, 'engine.sock');
@@ -205,7 +268,7 @@ describe('FilteredConnection', () => {
     const closed = new Promise<void>((resolve) => (resolveClosed = resolve));
     const pipePath = path.join(dir, 'pipe.sock');
     const pipeServer = net.createServer({ allowHalfOpen: true }, (socket) => {
-      const connection = new FilteredConnection(socket, rule, 'devspaces-acme-api', (request) => refusals.push(request), 1_000);
+      const connection = new FilteredConnection(socket, rule, 'devspaces-acme-api', (request) => refusals.push(request), { refusedCloseMs: 1_000, ...options });
       connection.on('close', () => resolveClosed());
       const upstream = net.connect({ path: enginePath, allowHalfOpen: true });
       cleanups.push(() => upstream.destroy());
@@ -287,6 +350,31 @@ describe('FilteredConnection', () => {
     client.end(`${request}early input`);
     await expect(answer).resolves.toBe(`HTTP/1.1 101 UPGRADED\r\n\r\ngot ${request.length + 'early input'.length} bytes`);
     expect(engineGot()).toBe(`${request}early input`);
+  });
+
+  it('ends the input of an attach after its tar archive with endTarInput, also when the client never ends it (a named pipe on Windows)', async () => {
+    const archive = await buildContext();
+    const ends: number[] = [];
+    const { client, engineGot } = await setup(
+      (socket, received) => {
+        socket.on('data', () => {
+          if (received() === ATTACH_WITH_INPUT) socket.write('HTTP/1.1 101 UPGRADED\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n');
+        });
+        // The container read its input to the end: its output, and the end of the stream.
+        socket.on('end', () => socket.end(`built from ${received().length - ATTACH_WITH_INPUT.length} bytes`));
+      },
+      recordingRule().rule,
+      { endTarInput: true, onTarInputEnd: (bytes) => ends.push(bytes) },
+    );
+    let answer = '';
+    client.on('data', (chunk: Buffer) => (answer += chunk.toString('latin1')));
+    client.write(ATTACH_WITH_INPUT);
+    await vi.waitFor(() => expect(answer).toContain('101 UPGRADED'));
+    // The Docker CLI on Windows: the input, and no end of its direction.
+    client.write(archive);
+    await vi.waitFor(() => expect(answer).toContain(`built from ${archive.length} bytes`));
+    expect(ends).toEqual([archive.length]);
+    expect(engineGot()).toBe(ATTACH_WITH_INPUT + archive.toString('latin1'));
   });
 
   it('ends the direction to the engine when the engine refused a takeover', async () => {

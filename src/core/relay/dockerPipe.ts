@@ -9,7 +9,8 @@
 // (relayDockerDial), which the worker channel of the window shares, so the window logs in to the host once. A window
 // of a devspace on an engine with the removal mark gets one `docker system dial-stdio` over SSH per connection instead
 // (processDockerDial): the relay would set Devspaces up there again. With a rule (`requests`), each connection is a
-// FilteredConnection (dockerRequests.ts), which refuses the requests that the rule does not allow. No `vscode`.
+// FilteredConnection (dockerRequests.ts), which refuses the requests that the rule does not allow; with `endTarInput`
+// (the pipe of the extension), it also ends the input of an attach after its tar archive (tarEnd.ts). No `vscode`.
 import * as fs from 'fs';
 import * as net from 'net';
 import type { Duplex } from 'stream';
@@ -54,6 +55,11 @@ export interface DockerPipeOptions {
    * request goes on.
    */
   requests?: DockerRequestRule;
+  /**
+   * With `requests`: the input of an attach that is a tar archive ends after the archive (DockerRequestOptions), for the
+   * pipe of the extension. The Docker CLI on Windows cannot end it itself through a named pipe (tarEnd.ts).
+   */
+  endTarInput?: boolean;
   logger: Logger;
   /** Named in the log lines, for example the container of the devspace. */
   name: string;
@@ -296,7 +302,10 @@ export class DockerPipe {
       const connection: Duplex =
         rule === undefined
           ? socket
-          : new FilteredConnection(socket, rule, name, (request) => logger.warn(`The Docker pipe of ${name} refused ${requestText(request)}: ${request.reason}.`));
+          : new FilteredConnection(socket, rule, name, (request) => logger.warn(`The Docker pipe of ${name} refused ${requestText(request)}: ${request.reason}.`), {
+              endTarInput: this.options.endTarInput,
+              onTarInputEnd: (bytes) => logger.info(`The Docker pipe of ${name} ended the input of an attach after its tar archive of ${bytes} bytes.`),
+            });
       this.options.connect(connection).then(
         () => {
           if (!connection.destroyed) connection.resume();
