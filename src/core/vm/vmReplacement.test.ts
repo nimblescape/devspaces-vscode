@@ -657,10 +657,11 @@ describe('VmReplacement.run', () => {
     vm.calls = [];
     // As a distribution that WSL lists without its entry in the registry.
     vm.foreign = 'unclear';
-    for (let attempt = 2; attempt < MAX_AUTOMATIC_TRIES; attempt++) {
+    // Its own count: the failure of the setup before does not shorten the tries.
+    for (let unclear = 1; unclear < MAX_AUTOMATIC_TRIES; unclear++) {
       const error = await replacement().run(progress).catch((caught: unknown) => caught);
       expect(error).toMatchObject({ saved: true, notTarget: false });
-      expect(readState()).toMatchObject({ failures: attempt });
+      expect(readState()).toMatchObject({ unclear, failures: unclear + 1 });
     }
     const error = await replacement().run(progress).catch((caught: unknown) => caught);
     expect(error).toMatchObject({ saved: true, notTarget: true });
@@ -678,7 +679,7 @@ describe('VmReplacement.run', () => {
     expect(fs.existsSync(paths.data)).toBe(false);
   });
 
-  it('keeps the saved data while the file of the state cannot be read, and waits for it', async () => {
+  it('keeps the saved data while the file of the state cannot be read, and changes nothing', async () => {
     const paths = vmReplacementPaths(root);
     fs.mkdirSync(paths.folder, { recursive: true });
     fs.writeFileSync(paths.data, 'the only copy of the devspaces');
@@ -693,7 +694,10 @@ describe('VmReplacement.run', () => {
       const replacing = replacement();
       expect(await replacing.status()).toBe('pending');
       expect(await replacementKeepsFolder(root)).toContain('saved data');
-      expect(await replacing.run(progress)).toEqual({ kind: 'busy' });
+      // Nothing changes: the error names the file of the data, for Try Again.
+      const error = await replacing.run(progress).catch((caught: unknown) => caught);
+      expect(error).toMatchObject({ saved: true, notTarget: false, file: paths.data });
+      expect((error as Error).message).toContain('EBUSY');
       expect(vm.calls).toEqual([]);
       expect(fs.readFileSync(paths.data, 'utf8')).toBe('the only copy of the devspaces');
     } finally {
@@ -715,7 +719,17 @@ describe('VmReplacement.run', () => {
     expect(fs.readFileSync(path.join(paths.folder, kept[0] ?? ''), 'utf8')).toBe('the only copy of the devspaces');
     expect(fs.existsSync(paths.state)).toBe(false);
     expect(await replacing.status()).toBe('none');
-    expect(vm.calls).toEqual([]);
+    // The VM that is there gets its Docker back (a save stops it).
+    expect(vm.calls).toEqual(['start']);
+    // Valid JSON of another shape, and `null`, are damaged too, also for the uninstall hook.
+    for (const text of ['{"phase": "saving"}', 'null']) {
+      fs.writeFileSync(paths.data, 'saved');
+      fs.writeFileSync(paths.state, text);
+      expect(await replacing.status()).toBe('pending');
+      expect(await replacementKeepsFolder(root)).toContain('saved data');
+      fs.rmSync(paths.data);
+      fs.rmSync(paths.state);
+    }
   });
 
   it('ends the replacement when the file of the data cannot be removed at its end', async () => {

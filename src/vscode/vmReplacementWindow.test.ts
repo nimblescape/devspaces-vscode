@@ -149,13 +149,16 @@ describe('VmReplacementWindow.tick', () => {
     expect(replacement.noteCheck).toHaveBeenCalledWith(clock);
   });
 
-  it('runs at once while a file of the state is there that cannot be read, without the schedule', async () => {
+  it('runs once in a window while a file of the state is there that cannot be read, and shows its error with Try Again', async () => {
     status = 'pending';
     due = false;
-    result = { outcome: { kind: 'busy' }, visible: false };
-    await replacementWindow().tick();
+    result = { error: new VmReplacementError(true, 'The state cannot be read: EACCES', DATA), visible: false };
+    const checking = replacementWindow();
+    await checking.tick();
+    await checking.tick();
     expect(replacement.run).toHaveBeenCalledTimes(1);
     expect(replacement.noteCheck).not.toHaveBeenCalled();
+    expect(window.showErrorMessage).toHaveBeenCalledWith(VmReplacementTexts.notFinished(DATA, false), Actions.tryAgain, Actions.showDetails);
   });
 
   it('asks the VM nothing while the image of the pin has no newer release than the last check found', async () => {
@@ -236,7 +239,7 @@ describe('VmReplacementWindow.tick', () => {
   it('names a VM that it did not set up, without Try Again', async () => {
     result = { error: new VmReplacementError(true, 'not the new VM', DATA, true), visible: true };
     await replacementWindow().tick();
-    expect(window.showErrorMessage).toHaveBeenCalledWith(VmReplacementTexts.notTarget(DATA), Actions.showDetails);
+    expect(window.showErrorMessage).toHaveBeenCalledWith(VmReplacementTexts.notTarget(DATA, 'not the new VM'), Actions.showDetails);
   });
 });
 
@@ -257,6 +260,7 @@ describe('VmReplacementWindow.start', () => {
     expect(replacement.due).toHaveBeenCalledTimes(2);
 
     pending = { phase: 'saved', from: 13, to: 14, version: 'v', startedAt: 1, failures: 0 };
+    status = 'pending';
     const resuming = replacementWindow();
     resuming.start();
     await vi.advanceTimersByTimeAsync(VM_REPLACEMENT_PENDING_TICK_MS);

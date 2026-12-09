@@ -72,8 +72,9 @@ export const VmReplacementTexts = {
     `The VM of Devspaces could not be replaced by a new VM${to === undefined ? '' : ` with Debian ${to}`}. It stays as it is, with all your devspaces. Devspaces tries again at the next time of the update schedule.`,
   notFinished: (file: string, again: boolean) =>
     `The new VM of Devspaces could not get the data of the old VM. Your devspaces, images and volumes are saved in ${file}. ${again ? 'Devspaces tries again in 10 minutes.' : 'Devspaces does not try again by itself.'}`,
-  notTarget: (file: string) =>
-    `A VM of Devspaces was set up while its replacement waited, so Devspaces did not put the saved data of the old VM into it. The data stays in ${file}.`,
+  /** `reason`: the message of the error (for example a VM that was set up while the replacement waited). */
+  notTarget: (file: string, reason: string) =>
+    `Devspaces did not put the saved data of the old VM into the VM of Devspaces, and the replacement has ended. ${reason} The data stays in ${file}.`,
   devspacesRun: 'A devspace runs in the VM of Devspaces, so Devspaces replaces the VM at a later time of the update schedule.',
   monitorRuns: 'The Monitor of Devspaces works in the VM now, so Devspaces replaces the VM when the Monitor has ended.',
   current: 'The VM of Devspaces has the release of Debian of this version of Devspaces.',
@@ -137,8 +138,9 @@ export class VmReplacementWindow {
 
   /** The first check: soon while a replacement waits with saved data, else after VM_REPLACEMENT_FIRST_TICK_MS. */
   start(): void {
-    this.deps.replacement.pending().then(
-      (pending) => this.schedule(pending !== undefined ? VM_REPLACEMENT_PENDING_TICK_MS : VM_REPLACEMENT_FIRST_TICK_MS),
+    // `pending` also for a file of the state that cannot be read, next to the saved data (status).
+    this.deps.replacement.status().then(
+      (status) => this.schedule(status === 'pending' ? VM_REPLACEMENT_PENDING_TICK_MS : VM_REPLACEMENT_FIRST_TICK_MS),
       () => this.schedule(VM_REPLACEMENT_FIRST_TICK_MS),
     );
   }
@@ -163,8 +165,13 @@ export class VmReplacementWindow {
         }
         return;
       }
-      // A file of the state that cannot be read: the run tells whether it is held for now or damaged.
-      if ((await replacement.status()) === 'pending') return await this.run('pending');
+      // A file of the state that cannot be read or is damaged, next to the saved data: one run in this window, which keeps
+      // the data of a damaged state, or shows the error of an unreadable one with Try Again.
+      if ((await replacement.status()) === 'pending') {
+        if (this.stopShown) return;
+        this.stopShown = true;
+        return await this.run('pending');
+      }
       if (!(await replacement.due())) return;
       const now = this.now();
       // A computer without the VM (for example with a remote host only) gets no files of the replacement. A VM that the
@@ -278,7 +285,7 @@ export class VmReplacementWindow {
   /** The error of a replacement whose data waits for the new VM, with Try Again. */
   private showNotFinished(error: VmReplacementError, again: boolean): void {
     const file = error.file ?? '';
-    const text = error.notTarget ? VmReplacementTexts.notTarget(file) : VmReplacementTexts.notFinished(file, again);
+    const text = error.notTarget ? VmReplacementTexts.notTarget(file, error.message) : VmReplacementTexts.notFinished(file, again);
     this.show('error', text, error.notTarget ? [Actions.showDetails] : [Actions.tryAgain, Actions.showDetails]);
   }
 

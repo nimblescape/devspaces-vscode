@@ -426,6 +426,41 @@ export function vmReplacementPaths(root: string): VmReplacementPaths {
 }
 
 /**
+ * The file of the state of the replacement: `none` without the file; `unreadable` when it cannot be read (also after the
+ * retries for a virus scanner that holds it); `damaged` when it is no state (broken JSON, a wrong shape). Never throws.
+ */
+type StateFile = { kind: 'none' } | { kind: 'ok'; state: ReplacementState } | { kind: 'unreadable'; error: unknown } | { kind: 'damaged' };
+
+async function readStateFile(file: string): Promise<StateFile> {
+  let text: string;
+  try {
+    text = await retryTransient(() => fs.promises.readFile(file, 'utf8'));
+  } catch (error) {
+    return errorCode(error) === 'ENOENT' ? { kind: 'none' } : { kind: 'unreadable', error };
+  }
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return { kind: 'damaged' };
+  }
+  if (typeof value !== 'object' || value === null) return { kind: 'damaged' };
+  const state = value as Partial<ReplacementState>;
+  if ((state.phase !== 'save' && state.phase !== 'saved') || typeof state.from !== 'number' || typeof state.to !== 'number') return { kind: 'damaged' };
+  return { kind: 'ok', state: state as ReplacementState };
+}
+
+/**
+ * Whether saved data waits (the only copy of the devspaces until the new VM has them): a state `saved` with its file, or
+ * a file of the state that cannot be read or is damaged, next to the file of the data. Never throws.
+ */
+async function savedDataWaits(paths: VmReplacementPaths): Promise<boolean> {
+  const file = await readStateFile(paths.state);
+  if (file.kind === 'none' || (file.kind === 'ok' && file.state.phase !== 'saved')) return false;
+  return exists(paths.data);
+}
+
+/**
  * Why the folder of Devspaces outside of VS Code (`root`) must stay for the replacement of the VM, for the uninstall hook
  * (src/core/devspacesFiles.ts): a window replaces the VM now, or the saved Docker data of an unfinished replacement waits
  * for the new VM, and it is the only copy of the devspaces of the VM until then, or the saved data of a replacement that
@@ -439,10 +474,7 @@ export async function replacementKeepsFolder(root: string, now: number = Date.no
   } catch {
     // No lock: no replacement runs.
   }
-  const state = await readJson<Partial<ReplacementState>>(paths.state).catch(() => undefined);
-  // A file of the state that cannot be read counts as saved data, while its data is there.
-  const unreadable = state === undefined && (await exists(paths.state)) && (await exists(paths.data));
-  if (state?.phase === 'saved' || unreadable) return `The saved data of the VM of Devspaces waits for its new VM in ${paths.folder}`;
+  if (await savedDataWaits(paths)) return `The saved data of the VM of Devspaces waits for its new VM in ${paths.folder}`;
   const [kept] = await keptFiles(paths.folder);
   return kept !== undefined ? `The saved data of an earlier VM of Devspaces is kept in ${kept}` : undefined;
 }
@@ -468,6 +500,8 @@ export interface ReplacementState {
   token?: string;
   /** The setup of the new VM started: a VM of the new release without the mark and without a devspace is that new VM. */
   creating?: boolean;
+  /** The tries that found something unclear with the name of the VM (VmPlatform.occupied). */
+  unclear?: number;
   bytes?: number;
   sha256?: string;
   /** The fingerprint of the volumes and the devspace containers of the old VM, and their numbers (VM_MOVE_SCRIPT). */
@@ -667,16 +701,9 @@ export class VmReplacement implements VmReplacementGuard {
         // No lock: no replacement runs.
       }
     }
-    if ((await this.pending().catch(() => undefined)) !== undefined) return 'pending';
-    // A file of the state that cannot be read now (a virus scanner holds it) or is damaged may still be the only copy of
-    // the devspaces with its data: nothing that asks no question removes it, and the next run of a window decides.
-    return (await this.unreadableState()) ? 'pending' : 'none';
-  }
-
-  /** Whether the file of the state and the file of the data are there, but the state cannot be read. Never throws. */
-  private async unreadableState(): Promise<boolean> {
-    if (!(await exists(this.paths.state)) || !(await exists(this.paths.data))) return false;
-    return (await this.readState().catch(() => undefined)) === undefined;
+    // Also a file of the state that cannot be read or is damaged: nothing that asks no question removes its data, and
+    // the next run of a window decides.
+    return (await savedDataWaits(this.paths)) ? 'pending' : 'none';
   }
 
   /**
@@ -767,20 +794,18 @@ export class VmReplacement implements VmReplacementGuard {
 
   private async runLocked(progress: ReplacementProgress): Promise<VmReplacementOutcome> {
     const { platform, logger } = this.deps;
-    if (await this.unreadableState()) {
-      const read = await fs.promises.readFile(this.paths.state, 'utf8').then(
-        () => undefined,
-        (error: unknown) => error,
-      );
-      if (read !== undefined) {
-        // Held by another program for now: the next check tries again.
-        logger.warn(`The state of the replacement of the VM (${this.paths.state}) cannot be read now: ${errorMessage(read)}`);
-        return { kind: 'busy' };
-      }
-      // Damaged: without its SHA-256, the data cannot go into a VM; it is kept, and the replacement ends.
-      throw await this.keep(new VmReplacementError(true, `The state of the replacement of the VM (${this.paths.state}) is damaged.`, this.paths.data, true));
+    const file = await readStateFile(this.paths.state);
+    if (file.kind === 'unreadable' && (await exists(this.paths.data))) {
+      // Nothing is changed: the data stays for Try Again of the message (or for the next window).
+      throw new VmReplacementError(true, `The state of the replacement of the VM (${this.paths.state}) cannot be read: ${errorMessage(file.error)}`, this.paths.data);
     }
-    const state = await this.readState();
+    if (file.kind === 'damaged' && (await exists(this.paths.data))) {
+      // Without its SHA-256, the data cannot go into a VM: it is kept, and the replacement ends. A VM that is there gets
+      // its Docker back (a save stops it; `start` does no harm).
+      if (await platform.exists().catch(() => false)) await this.startDocker();
+      throw await this.keep(new VmReplacementError(true, `The state of the replacement of the VM (${this.paths.state}) is damaged, so the data cannot go into the VM.`, this.paths.data, true));
+    }
+    const state = file.kind === 'ok' ? file.state : undefined;
     if (state?.phase === 'saved') {
       if (await exists(this.paths.data)) {
         logger.info(`The replacement of the VM of Devspaces by Debian ${state.to} goes on: the data of the old VM is saved in ${this.paths.data}.`);
@@ -792,7 +817,7 @@ export class VmReplacement implements VmReplacementGuard {
     } else if (state !== undefined) {
       // The save may have ended in the VM before its window wrote the state: Docker there starts again (`start` does no harm).
       await this.dropSave('A save of the data of the VM of Devspaces did not end (its window closed)', true);
-    } else if (!(await exists(this.paths.state)) && (await exists(this.paths.data))) {
+    } else if (file.kind === 'none' && (await exists(this.paths.data))) {
       // The file of a replacement that ended, whose removal failed (done). Only without a file of the state: a state that
       // cannot be read now (a virus scanner holds it) may still be the only copy of the devspaces.
       await fs.promises.rm(this.paths.data, { force: true }).catch((error: unknown) => logger.warn(`The file ${this.paths.data} could not be removed: ${errorMessage(error)}`));
@@ -962,8 +987,11 @@ export class VmReplacement implements VmReplacementGuard {
         if (taken === 'user') throw new VmReplacementError(true, `Something that Devspaces did not set up has the name of ${platform.name} now.`, this.paths.data, true);
         if (taken === 'unclear') {
           const why = `Something has the name of ${platform.name}, but Devspaces cannot tell what it is (a registration or a removal that did not end)`;
-          // It may end by itself; after the automatic tries, the data is kept, so that the flows of Devspaces are free again.
-          if ((state.failures ?? 0) + 1 >= MAX_AUTOMATIC_TRIES) throw new VmReplacementError(true, `${why}.`, this.paths.data, true);
+          // It may end by itself; after MAX_AUTOMATIC_TRIES tries that found it (its own count), the data is kept, so that
+          // the flows of Devspaces are free again.
+          const unclear = (state.unclear ?? 0) + 1;
+          if (unclear >= MAX_AUTOMATIC_TRIES) throw new VmReplacementError(true, `${why}.`, this.paths.data, true);
+          state = { ...state, unclear };
           throw new Error(`${why}; Devspaces tries again.`);
         }
       }
@@ -1279,7 +1307,12 @@ export class VmReplacement implements VmReplacementGuard {
     logger.info(`${why}: the old VM stays the VM, and the files of the save are removed.`);
     await fs.promises.rm(this.paths.data, { force: true }).catch((error: unknown) => logger.warn(`The file ${this.paths.data} could not be removed: ${errorMessage(error)}`));
     await fs.promises.rm(this.paths.state, { force: true }).catch((error: unknown) => logger.warn(`The file ${this.paths.state} could not be removed: ${errorMessage(error)}`));
-    if (!startDocker) return;
+    if (startDocker) await this.startDocker();
+  }
+
+  /** `start` of the script: Docker in the VM starts again, and the idle check goes on. Never throws. */
+  private async startDocker(): Promise<void> {
+    const { logger } = this.deps;
     try {
       const result = await this.script(['start'], SHORT_TIMEOUT_MS);
       if (result.exitCode !== 0) logger.warn(`Docker in ${this.deps.platform.name} did not start again (${endOf(result)}): ${outputOf(result)}. It starts with the next start of the VM.`);
@@ -1311,9 +1344,8 @@ export class VmReplacement implements VmReplacementGuard {
   }
 
   private async readState(): Promise<ReplacementState | undefined> {
-    const state = await readJson<Partial<ReplacementState>>(this.paths.state);
-    if (state === undefined || (state.phase !== 'save' && state.phase !== 'saved') || typeof state.from !== 'number' || typeof state.to !== 'number') return undefined;
-    return state as ReplacementState;
+    const file = await readStateFile(this.paths.state);
+    return file.kind === 'ok' ? file.state : undefined;
   }
 
   private async writeState(state: ReplacementState): Promise<void> {
