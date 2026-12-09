@@ -524,6 +524,8 @@ export class WslSetupCommands {
       const outer = await this.whileNoReplacement(() =>
         setup.locked(async () =>
           withNotificationProgress({ title: WslSetupTexts.removing }, async () => {
+            // A replacement may have saved the data during the checks above: without the question, it stays.
+            if (!asked && (await this.deps.replacement?.status().catch(() => 'none' as const)) === 'pending') return 'pending' as const;
             const registration = await this.removalCheck(setup);
             if (registration === 'foreign') return registration;
             if (registration === 'none') await this.removeGone(setup, true);
@@ -533,6 +535,7 @@ export class WslSetupCommands {
         ),
       );
       const result = outer === undefined ? undefined : this.finished(outer.value);
+      if (result === 'pending') this.inform(VmReplacementTexts.blocked('pending'));
       if (result === 'foreign') {
         this.deps.logger.info(`The WSL distribution ${WSL_DISTRIBUTION} was not set up by Devspaces; it is not removed.`);
         this.inform(WslSetupTexts.foreignRemove);

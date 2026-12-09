@@ -45,8 +45,8 @@ class FakeVm implements VmPlatform {
   dockerRunning = true;
   calls: string[] = [];
   script: string | undefined;
-  /** Changes the answer of `save`; `late`: its output does not end with the program, and a stray chunk comes 100 ms later. */
-  save: 'ok' | 'busy' | 'exit' | 'badDigest' | 'stall' | 'spawnError' | 'late' = 'ok';
+  /** Changes the answer of `save`; `held`: the script wrote everything, but a process that it left holds its output open. */
+  save: 'ok' | 'busy' | 'exit' | 'badDigest' | 'stall' | 'spawnError' | 'held' = 'ok';
   /** Changes the answer of `restore`; `lost`: it ends well in the VM, but the window gets no result. */
   restore: 'ok' | 'exit' | 'badFingerprint' | 'lost' = 'ok';
   /** The SHA-256 of the last restore that ended well (`restored` of `release`). */
@@ -189,14 +189,14 @@ class FakeVm implements VmPlatform {
         : this.save === 'exit'
           ? { stderr: 'tar: write error\ndevspaces-move failed\n', exitCode: 1 }
           : { stderr: `devspaces-move saved ${this.save === 'badDigest' ? '0'.repeat(64) : sha256(data)} ${FINGERPRINT} 3 2\n`, exitCode: 0 };
-    if (this.save === 'ok' || this.save === 'badDigest' || this.save === 'late') {
+    if (this.save === 'ok' || this.save === 'badDigest' || this.save === 'held') {
       this.dockerRunning = false;
       // The trap of a failed save removes the token; a save that ended keeps it in the old VM.
       this.source = token;
     }
     const busy = this.save === 'busy' || this.monitorRuns === 'save';
     if (busy) this.source = undefined;
-    return fakeProcess({ chunks: busy ? [] : chunks, ...result, hang: this.save === 'stall', beats: this.saveBeats, late: this.save === 'late' ? Buffer.from('a process that the script left') : undefined });
+    return fakeProcess({ chunks: busy ? [] : chunks, ...result, hang: this.save === 'stall', beats: this.saveBeats, held: this.save === 'held' });
   }
 
   private restoreProcess(expected: string | undefined, fingerprint: string | undefined): StartedByteProcess {
@@ -247,8 +247,8 @@ function fakeProcess(how: {
   hang?: boolean;
   /** Lines "still working" on the error output before the standard output, one every 30 ms. */
   beats?: number;
-  /** The standard output does not end with the program; this chunk comes 100 ms after its end. */
-  late?: Buffer;
+  /** A process that the program left holds its output open: neither the output nor the program ends, and kill reaches nothing. */
+  held?: boolean;
   onInput?: (chunk: Buffer) => void;
   atEnd?: () => { stderr: string; exitCode: number };
 }): StartedByteProcess {
@@ -274,12 +274,11 @@ function fakeProcess(how: {
       await tick();
     }
     while (paused) await new Promise<void>((resolve) => (resume = resolve));
-    if (how.late === undefined) onStdoutEnd?.();
     const end = how.atEnd?.() ?? { stderr: how.stderr ?? '', exitCode: how.exitCode ?? 0 };
     onStderr?.(end.stderr);
+    if (how.held === true) return;
+    onStdoutEnd?.();
     finish({ exitCode: end.exitCode });
-    const late = how.late;
-    if (late !== undefined) setTimeout(() => onStdout?.(late), 100);
   };
   return {
     write: (chunk) => {
@@ -293,6 +292,7 @@ function fakeProcess(how: {
       if (!how.hang) void run();
     },
     kill: () => {
+      if (how.held === true) return;
       onStdoutEnd?.();
       finish({ exitCode: null });
     },
@@ -474,13 +474,15 @@ describe('VmReplacement.run', () => {
     expect(vm.present).toBe(true);
   });
 
-  it('does not wait long for the end of an output that a process of the script holds open, and ignores later bytes', async () => {
-    const before = vm.data;
-    vm.save = 'late';
-    expect(await replacement({ outputEndMs: 30 }).run(progress)).toEqual({ kind: 'replaced', from: 13, to: 14 });
-    // The stray chunk comes after the wait: it must not change the file (its SHA-256 was checked already).
-    await new Promise((resolve) => setTimeout(resolve, 150));
-    expect(vm.data.equals(before)).toBe(true);
+  it('does not wait forever for the end of a program whose output a process that it left holds open', async () => {
+    vm.save = 'held';
+    const error = await replacement({ stalledAfterMs: 50 }).run(progress).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(VmReplacementError);
+    expect((error as VmReplacementError).saved).toBe(false);
+    expect((error as Error).message).toContain('no byte came');
+    expect(vm.calls.at(-1)).toBe('start');
+    expect(vm.present).toBe(true);
+    expect(fs.existsSync(vmReplacementPaths(root).data)).toBe(false);
   });
 
   it('keeps the old VM when the program of the save cannot start, and does not wait for its output', async () => {
@@ -589,6 +591,27 @@ describe('VmReplacement.run', () => {
     expect(ran).toBe(false);
   });
 
+  it('removes the mark of a run whose window ended when a removal of the user takes the lock', async () => {
+    const paths = vmReplacementPaths(root);
+    fs.mkdirSync(paths.folder, { recursive: true });
+    fs.writeFileSync(paths.active, '');
+    const replacing = replacement();
+    expect(await replacing.whileNoReplacement(() => replacing.status())).toEqual({ value: 'none' });
+    expect(fs.existsSync(paths.active)).toBe(false);
+  });
+
+  it('leaves the mark of the run to the window that took the lock, and leaves no folder without a VM', async () => {
+    vm.onSetUp = () => fs.writeFileSync(path.join(vmReplacementPaths(root).lock, 'owner'), 'the token of another window');
+    expect(await replacement().run(progress)).toEqual({ kind: 'busy' });
+    expect(fs.existsSync(vmReplacementPaths(root).active)).toBe(true);
+    fs.rmSync(root, { recursive: true, force: true });
+    fs.mkdirSync(root);
+    vm = new FakeVm();
+    vm.present = false;
+    expect(await replacement().run(progress)).toEqual({ kind: 'notSetUp' });
+    expect(fs.readdirSync(root)).toEqual([]);
+  });
+
   it('counts a removal of the user under the lock as no replacement, and a run as one from its check on', async () => {
     const replacing = replacement();
     expect(await replacing.whileNoReplacement(() => replacing.status())).toEqual({ value: 'none' });
@@ -632,6 +655,17 @@ describe('VmReplacement.run', () => {
     expect(fs.existsSync(paths.data)).toBe(false);
   });
 
+  it('keeps the saved data when the file of the state is there but cannot be read', async () => {
+    const paths = vmReplacementPaths(root);
+    fs.mkdirSync(paths.folder, { recursive: true });
+    fs.writeFileSync(paths.data, 'the only copy of the devspaces');
+    // As while a virus scanner holds the file, or after a write that broke it.
+    fs.writeFileSync(paths.state, '{"phase": "sav');
+    vm.release = 14;
+    expect(await replacement().run(progress)).toEqual({ kind: 'current', release: 14 });
+    expect(fs.readFileSync(paths.data, 'utf8')).toBe('the only copy of the devspaces');
+  });
+
   it('ends the replacement when the file of the data cannot be removed at its end', async () => {
     const paths = vmReplacementPaths(root);
     const rm = fs.promises.rm.bind(fs.promises);
@@ -646,9 +680,12 @@ describe('VmReplacement.run', () => {
     } finally {
       spy.mockRestore();
     }
-    // The next run removes it.
+    // The replacement stays due, so its next run removes the file, and then notes the release.
+    expect(await replacement().due()).toBe(true);
+    expect(await replacement().status()).toBe('none');
     expect(await replacement().run(progress)).toEqual({ kind: 'current', release: 14 });
     expect(fs.existsSync(paths.data)).toBe(false);
+    expect(await replacement().due()).toBe(false);
   });
 
   it('goes on when the removal reported a failure but the old VM is gone', async () => {
@@ -832,13 +869,15 @@ describe('VmReplacement.run', () => {
     expect(await replacementKeepsFolder(root)).toContain('replaces the VM');
     expect(await replacing.run(progress)).toEqual({ kind: 'busy' });
     expect(vm.calls).toEqual([]);
-    // A run of another window (its mark, from the check on) or its save: they wait.
+    // A run of another window (its mark, from the check on): they wait.
     fs.mkdirSync(paths.folder, { recursive: true });
     fs.writeFileSync(paths.active, '');
     expect(await replacing.status()).toBe('running');
+    // A removal of the user while saved data waits: the data still waits, and no replacement runs.
     fs.rmSync(paths.active);
-    fs.writeFileSync(paths.state, JSON.stringify({ phase: 'save', from: 13, to: 14, version: 'v', startedAt: 1 }));
-    expect(await replacing.status()).toBe('running');
+    fs.writeFileSync(paths.data, 'saved');
+    fs.writeFileSync(paths.state, JSON.stringify({ phase: 'saved', from: 13, to: 14, version: 'v', startedAt: 1 }));
+    expect(await replacing.status()).toBe('pending');
   });
 });
 

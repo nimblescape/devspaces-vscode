@@ -821,6 +821,15 @@ describe('the setup and the removal of the distribution during the replacement o
     expect(window.showInformationMessage).toHaveBeenCalledWith(VmReplacementTexts.blocked('pending'));
     expect(setup.remove).not.toHaveBeenCalled();
     expect(pending.discard).not.toHaveBeenCalled();
+    // A replacement that saved the data during the checks before the lock: nothing goes either.
+    const later = guard('none');
+    setup.checkWsl.mockImplementationOnce(async () => {
+      later.status.mockResolvedValue('pending');
+      return '2.6.1';
+    });
+    await commands({ replacement: later }).removeAndSetUpAgain();
+    expect(setup.remove).not.toHaveBeenCalled();
+    expect(later.discard).not.toHaveBeenCalled();
     // After the question of "Remove and Set Up the VM Again…", the distribution and the saved data go.
     await commands({ replacement: pending }).removeAndSetUpAgain(undefined, true);
     expect(setup.remove).toHaveBeenCalledTimes(1);

@@ -535,6 +535,20 @@ export class WslSetup {
   }
 
   /**
+   * Whether the registry names a distribution `devspaces` whose folder is outside of the folder of Devspaces: one that
+   * the user registered. A distribution that WSL lists without such an entry (a registration or a removal that did not
+   * end) is none. Throws WslSetupError `registryFailed` when the registry cannot be read.
+   */
+  async userDistribution(signal?: AbortSignal): Promise<boolean> {
+    const folders = await this.distributionFolders(signal);
+    if (folders === undefined) {
+      throw new WslSetupError('registryFailed', `The registry (${LXSS_KEY}) cannot be read, so Devspaces cannot tell whether the distribution ${WSL_DISTRIBUTION} is of the user.`);
+    }
+    const diskFolder = folders.get(WSL_DISTRIBUTION);
+    return diskFolder !== undefined && !(await isWithinResolved(diskFolder, this.deps.folder));
+  }
+
+  /**
    * Runs `task` while this window holds the lock of the setup for all windows of the Windows user (the lock folder
    * `<folder>.lock`, withLockFolder), so that two windows never set up or remove the distribution at the same time.
    * Undefined, without `task`, while another window holds it.

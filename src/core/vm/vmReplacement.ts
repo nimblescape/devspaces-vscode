@@ -20,7 +20,7 @@ import { errorMessage } from '../errors';
 import { abortError, isAbortError, type Logger, type RunResult, type StartedByteProcess } from '../ports';
 import { readJson, writeJsonAtomic } from '../storage/atomicJson';
 import { LockTimeoutError, withLockFolder } from '../storage/lockFolder';
-import { errorCode } from '../storage/paths';
+import { errorCode, retryTransient } from '../storage/paths';
 import { freeSpace as statfsFreeSpace } from './vmState';
 
 /** The folder of the replacement in the folder of Devspaces outside of VS Code: `<root>/replacement`. */
@@ -41,8 +41,6 @@ const CHECK_TIMEOUT_MS = 30 * 60_000;
 const SHORT_TIMEOUT_MS = 5 * 60_000;
 /** A save or a restore that moves no byte and writes no line ("still working") for this long stops. */
 const STALLED_AFTER_MS = 10 * 60_000;
-/** After the end of the script, the time that its standard output may take to end too. */
-const OUTPUT_END_MS = 60_000;
 /** The last characters of the error output of the script that the log keeps. */
 const MAX_STDERR = 16 * 1024;
 /**
@@ -597,8 +595,6 @@ export interface VmReplacementDeps {
   now?: () => number;
   /** For tests. Default: STALLED_AFTER_MS. */
   stalledAfterMs?: number;
-  /** For tests. Default: OUTPUT_END_MS. */
-  outputEndMs?: number;
 }
 
 /** The replacement of the VM of Devspaces on this computer. */
@@ -649,14 +645,15 @@ export class VmReplacement implements VmReplacementGuard {
   }
 
   /**
-   * `running` while a window of this computer replaces the VM now (it holds the lock, from its check on), `pending`
-   * while the saved data of an unfinished replacement waits for its next try, else `none`. While it is not `none`, no other flow of Devspaces
-   * uses, sets up or stops the VM; a removal of the VM waits only while it is `running`. Never throws.
+   * `running` while a window of this computer replaces the VM now (it holds the lock and marks its run, from its check
+   * on), `pending` while the saved data of an unfinished replacement waits for its next try, else `none`. While it is not
+   * `none`, no other flow of Devspaces uses, sets up or stops the VM; a removal of the VM waits only while it is
+   * `running`. Never throws.
    */
   async status(): Promise<VmReplacementStatus> {
-    const state = await this.readState().catch(() => undefined);
-    // A removal of the user holds the lock too, without the mark of a run and without a state: no replacement runs then.
-    if (state !== undefined || (await exists(this.paths.active))) {
+    // A removal of the user holds the lock too, without the mark of a run (whileNoReplacement removes one that a window
+    // left): no replacement runs then.
+    if (await exists(this.paths.active)) {
       try {
         const stat = await fs.promises.stat(this.paths.lock);
         if (this.now() - stat.mtimeMs < LOCK_TIMINGS.staleMs) return 'running';
@@ -664,7 +661,7 @@ export class VmReplacement implements VmReplacementGuard {
         // No lock: no replacement runs.
       }
     }
-    return state?.phase === 'saved' && (await exists(this.paths.data)) ? 'pending' : 'none';
+    return (await this.pending().catch(() => undefined)) !== undefined ? 'pending' : 'none';
   }
 
   /**
@@ -689,7 +686,12 @@ export class VmReplacement implements VmReplacementGuard {
           try {
             return await this.runLocked(progress);
           } finally {
-            await fs.promises.rm(this.paths.active, { force: true }).catch(() => undefined);
+            // A window that lost the lock leaves the mark to the window that holds it now.
+            if (await held().catch(() => false)) {
+              await fs.promises.rm(this.paths.active, { force: true }).catch(() => undefined);
+              // Without a VM or an image, nothing stays (only an empty folder goes).
+              await fs.promises.rmdir(this.paths.folder).catch(() => undefined);
+            }
           }
         },
         LOCK_TIMINGS,
@@ -712,8 +714,10 @@ export class VmReplacement implements VmReplacementGuard {
       return {
         value: await withLockFolder(
           this.paths.lock,
-          () => {
+          async () => {
             started = true;
+            // The mark of a run whose window ended: under this lock no run goes on, so the flows do not wait for it.
+            await fs.promises.rm(this.paths.active, { force: true }).catch(() => undefined);
             return task();
           },
           LOCK_TIMINGS,
@@ -760,8 +764,9 @@ export class VmReplacement implements VmReplacementGuard {
     } else if (state !== undefined) {
       // The save may have ended in the VM before its window wrote the state: Docker there starts again (`start` does no harm).
       await this.dropSave('A save of the data of the VM of Devspaces did not end (its window closed)', true);
-    } else if (await exists(this.paths.data)) {
-      // The file of a replacement that ended, whose removal failed.
+    } else if (!(await exists(this.paths.state)) && (await exists(this.paths.data))) {
+      // The file of a replacement that ended, whose removal failed (done). Only without a file of the state: a state that
+      // cannot be read now (a virus scanner holds it) may still be the only copy of the devspaces.
       await fs.promises.rm(this.paths.data, { force: true }).catch((error: unknown) => logger.warn(`The file ${this.paths.data} could not be removed: ${errorMessage(error)}`));
     }
     const to = this.targetRelease;
@@ -955,12 +960,19 @@ export class VmReplacement implements VmReplacementGuard {
   /** The end of a replacement whose new VM has the data: the files go, and the record notes the new release. */
   private async done(state: ReplacementState): Promise<VmReplacementOutcome> {
     const { logger } = this.deps;
-    // The new VM has the data: a file that stays is only logged (the next run removes it, or ends the state again).
-    await fs.promises.rm(this.paths.data, { force: true }).catch((error: unknown) => logger.warn(`The file ${this.paths.data} could not be removed: ${errorMessage(error)}`));
-    await fs.promises.rm(this.paths.state, { force: true }).catch((error: unknown) => logger.warn(`The file ${this.paths.state} could not be removed: ${errorMessage(error)}`));
+    // The new VM has the data. A file that stays (a virus scanner holds it longer than the retries) is only logged, and
+    // the record keeps the earlier release: so the replacement stays due, and its next run at a time of the schedule
+    // removes a data.tar without a state, or ends a state without its data, and then notes the release (`current`).
+    let removed = true;
+    for (const file of [this.paths.data, this.paths.state]) {
+      await retryTransient(() => fs.promises.rm(file, { force: true })).catch((error: unknown) => {
+        removed = false;
+        logger.warn(`The file ${file} could not be removed: ${errorMessage(error)}`);
+      });
+    }
     // The setup moved the download to its place; one that it could not move is of no use any more.
     await this.removeDownloads(undefined);
-    await this.writeRecord({ release: state.to });
+    if (removed) await this.writeRecord({ release: state.to });
     this.deps.logger.info(`The VM of Devspaces runs Debian ${state.to} now, with the Docker data of the old VM (${state.volumes ?? 0} named volumes, ${state.containers ?? 0} devspace containers).`);
     return { kind: 'replaced', from: state.from, to: state.to };
   }
@@ -1116,10 +1128,9 @@ export class VmReplacement implements VmReplacementGuard {
         );
       });
       process.end();
-      const exited = await process.exited;
-      // A program that could not start has no end of its output; one that ended has it soon (a process that it left may
-      // hold its output open: then the SHA-256 tells what is missing).
-      if (exited.error === undefined) await Promise.race([ended, delay(this.deps.outputEndMs ?? OUTPUT_END_MS)]);
+      const exited = await stall.orStall(process.exited);
+      // The end of the program comes after the end of its output; a program that could not start has no end of its output.
+      if (exited.error === undefined && !stall.fired) await ended;
       finished = true;
       process.kill();
       await writing;
@@ -1151,7 +1162,7 @@ export class VmReplacement implements VmReplacementGuard {
       () => undefined,
       () => undefined,
     );
-    const exited = process.exited.then((value) => {
+    const exited = stall.orStall(process.exited).then((value) => {
       done = true;
       return value;
     });
@@ -1187,22 +1198,37 @@ export class VmReplacement implements VmReplacementGuard {
     return { exitCode: result.exitCode, stderr };
   }
 
-  /** A watch that calls `onStall` when `touch` was not called for stalledAfterMs. */
-  private stallWatch(onStall: () => void): { touch: () => void; stop: () => void; readonly fired: boolean } {
+  /**
+   * A watch that calls `onStall` when `touch` was not called for stalledAfterMs. `orStall` ends a wait for the end of a
+   * program then too: its end comes only with the end of its output, which a process that it left can hold open, and a
+   * stop of a program that ended reaches no such process.
+   */
+  private stallWatch(onStall: () => void): {
+    touch: () => void;
+    stop: () => void;
+    orStall: (exited: Promise<{ exitCode: number | null; error?: Error }>) => Promise<{ exitCode: number | null; error?: Error }>;
+    readonly fired: boolean;
+  } {
     let fired = false;
     let timer: NodeJS.Timeout | undefined;
+    let stalled!: () => void;
+    const stall = new Promise<{ exitCode: null }>((resolve) => {
+      stalled = () => resolve({ exitCode: null });
+    });
     const ms = this.stalledAfterMs();
     const touch = (): void => {
       clearTimeout(timer);
       timer = setTimeout(() => {
         fired = true;
         onStall();
+        stalled();
       }, ms);
     };
     touch();
     return {
       touch,
       stop: () => clearTimeout(timer),
+      orStall: (exited) => Promise.race([exited, stall]),
       get fired() {
         return fired;
       },
@@ -1235,8 +1261,13 @@ export class VmReplacement implements VmReplacementGuard {
     const names = await fs.promises.readdir(this.paths.folder).catch((): string[] => []);
     const stays = new Set([path.basename(this.paths.state), path.basename(this.paths.record), path.basename(this.paths.data), path.basename(this.paths.active), ...(keep !== undefined ? [path.basename(keep)] : [])]);
     for (const name of names) {
-      // `.record.json.<pid>.<hex>.tmp`: a write of another window (writeJsonAtomic) that is not renamed yet.
-      if (stays.has(name) || KEPT_FILE.test(name) || /^\.(record|state)\.json\..*\.tmp$/.test(name)) continue;
+      if (stays.has(name) || KEPT_FILE.test(name)) continue;
+      // `.record.json.<pid>.<hex>.tmp`: a write of another window (writeJsonAtomic) that is not renamed yet; one that is
+      // a minute old was left by a write that ended without its rename.
+      if (/^\.(record|state)\.json\..*\.tmp$/.test(name)) {
+        const stat = await fs.promises.stat(path.join(this.paths.folder, name)).catch(() => undefined);
+        if (stat === undefined || this.now() - stat.mtimeMs < 60_000) continue;
+      }
       await fs.promises.rm(path.join(this.paths.folder, name), { recursive: true, force: true }).then(
         () => this.deps.logger.info(`The earlier download ${name} in ${this.paths.folder} was removed.`),
         (error: unknown) => this.deps.logger.warn(`The file ${name} in ${this.paths.folder} could not be removed: ${errorMessage(error)}`),
@@ -1293,10 +1324,6 @@ async function fileSize(file: string): Promise<number> {
     (stat) => stat.size,
     () => 0,
   );
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms).unref?.());
 }
 
 function capitalized(text: string): string {

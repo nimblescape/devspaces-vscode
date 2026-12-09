@@ -126,7 +126,7 @@ export function limaReplacementPlatform(deps: LimaReplacementPlatformDeps): VmPl
 }
 
 export interface WslReplacementPlatformDeps {
-  setup: Pick<WslSetup, 'registration' | 'image' | 'setUp' | 'remove' | 'locked'>;
+  setup: Pick<WslSetup, 'registration' | 'userDistribution' | 'image' | 'setUp' | 'remove' | 'locked'>;
   runner: ProcessRunner;
   env: NodeJS.ProcessEnv;
   wslPath: () => string | undefined;
@@ -166,7 +166,9 @@ export function wslReplacementPlatform(deps: WslReplacementPlatformDeps): VmPlat
     name: `the WSL distribution ${WSL_DISTRIBUTION}`,
     // `sure`: a distribution that cannot be told is no missing one.
     exists: async () => (await setup.registration(undefined, true)) === 'own',
-    occupied: async () => (await setup.registration(undefined, true)) === 'foreign',
+    // A distribution that WSL lists without its entry in the registry (a registration or a removal that did not end) is
+    // none of the user: the setup then fails, and the replacement tries again.
+    occupied: async () => (await setup.registration(undefined, true)) === 'foreign' && (await setup.userDistribution()),
     imageSize: async () => (await image())?.size,
     downloadFile: async () => {
       const file = await image();

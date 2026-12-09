@@ -120,12 +120,13 @@ describe('limaReplacementPlatform', () => {
 describe('wslReplacementPlatform', () => {
   const image: WslImage = { name: 'devspaces-vm-arm64.wsl', digest: DIGEST, size: CONTENT.length, version: '14.20270601.0000', arch: 'arm64', repository: PIN.repository };
 
-  function wsl(registration: WslRegistration, options: { busy?: boolean } = {}) {
+  function wsl(registration: WslRegistration, options: { busy?: boolean; inRegistry?: boolean } = {}) {
     const root = path.join(home, 'devspaces');
     const folder = path.join(root, 'wsl');
     const state = { registration };
     const setup = {
       registration: vi.fn(async () => state.registration),
+      userDistribution: vi.fn(async () => state.registration === 'foreign' && options.inRegistry !== false),
       image: vi.fn(async () => image),
       remove: vi.fn(async () => {
         state.registration = 'none';
@@ -151,6 +152,13 @@ describe('wslReplacementPlatform', () => {
     const { calls, platform } = wsl('own');
     await platform.run(['sh', '/run/devspaces-move', 'release'], { timeoutMs: 1000 });
     expect(calls[0].args).toEqual(['-d', 'devspaces', '-u', 'root', '--cd', '/', '--exec', 'sh', '/run/devspaces-move', 'release']);
+  });
+
+  it('counts as taken only a distribution of the user in the registry, not one whose registration did not end', async () => {
+    expect(await wsl('foreign').platform.occupied()).toBe(true);
+    expect(await wsl('foreign', { inRegistry: false }).platform.occupied()).toBe(false);
+    expect(await wsl('own').platform.occupied()).toBe(false);
+    expect(await wsl('none').platform.occupied()).toBe(false);
   });
 
   it('removes only its own distribution, under the lock of the setup', async () => {
