@@ -134,6 +134,12 @@ function Invoke-Program([string]$File, [string[]]$Arguments) {
   }
 }
 
+# True when $Object has the property $Name. The indexer of Properties gives $null for a missing name, also under
+# Set-StrictMode and for an object without properties, where .Properties.Name would fail.
+function Test-Property([object]$Object, [string]$Name) {
+  return ($null -ne $Object) -and ($null -ne $Object.PSObject.Properties[$Name])
+}
+
 # The full path of wsl.exe, or $null when WSL is not installed.
 function Get-WslExe {
   $command = Get-Command 'wsl.exe' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -169,12 +175,11 @@ function Get-WslDistributions {
   foreach ($key in Get-ChildItem -LiteralPath $LxssKey -ErrorAction SilentlyContinue) {
     $values = Get-ItemProperty -LiteralPath $key.PSPath -ErrorAction SilentlyContinue
     if ($null -eq $values) { continue }
-    $names = $values.PSObject.Properties.Name
-    if ($names -notcontains 'DistributionName') { continue }
+    if (-not (Test-Property $values 'DistributionName')) { continue }
     $basePath = ''
-    if ($names -contains 'BasePath') { $basePath = [string]$values.BasePath }
+    if (Test-Property $values 'BasePath') { $basePath = [string]$values.BasePath }
     $package = ''
-    if ($names -contains 'PackageFamilyName') { $package = [string]$values.PackageFamilyName }
+    if (Test-Property $values 'PackageFamilyName') { $package = [string]$values.PackageFamilyName }
     $result += [pscustomobject]@{ Name = [string]$values.DistributionName; BasePath = $basePath; Package = $package }
   }
   return $result
@@ -230,7 +235,7 @@ function Invoke-WslSystemPart {
     if (-not (Test-Path -LiteralPath $root)) { continue }
     foreach ($key in Get-ChildItem -LiteralPath $root -ErrorAction SilentlyContinue) {
       $values = Get-ItemProperty -LiteralPath $key.PSPath -ErrorAction SilentlyContinue
-      if ($null -eq $values -or $values.PSObject.Properties.Name -notcontains 'DisplayName') { continue }
+      if (-not (Test-Property $values 'DisplayName')) { continue }
       $name = [string]$values.DisplayName
       if (-not $name.StartsWith('Windows Subsystem for Linux')) { continue }
       if ($key.PSChildName -notmatch '^\{[0-9A-Fa-f-]{36}\}$') {
@@ -338,7 +343,7 @@ if ($query.ExitCode -eq 0) {
   Write-Done "There is no scheduled task ""$taskName""."
 }
 $run = Get-ItemProperty -LiteralPath $RunKey -ErrorAction SilentlyContinue
-if ($null -ne $run -and $run.PSObject.Properties.Name -contains $OldStartEntry) {
+if (Test-Property $run $OldStartEntry) {
   Remove-ItemProperty -LiteralPath $RunKey -Name $OldStartEntry
   Write-Done "Removed the start entry ""$OldStartEntry"" of an older version."
 }
@@ -378,7 +383,7 @@ if (-not (Test-Path -LiteralPath $metaFile)) {
   $description = ''
   try {
     $meta = Get-Content -LiteralPath $metaFile -Raw | ConvertFrom-Json
-    if ($meta.PSObject.Properties.Name -contains 'Metadata' -and $null -ne $meta.Metadata -and $meta.Metadata.PSObject.Properties.Name -contains 'Description') {
+    if ((Test-Property $meta 'Metadata') -and (Test-Property $meta.Metadata 'Description')) {
       $description = [string]$meta.Metadata.Description
     }
   } catch {
@@ -393,7 +398,7 @@ if (-not (Test-Path -LiteralPath $metaFile)) {
         # ReadAllText drops a byte order mark.
         $text = [System.IO.File]::ReadAllText($configFile)
         $config = $text | ConvertFrom-Json
-        if ($null -ne $config -and $config.PSObject.Properties.Name -contains 'currentContext' -and $config.currentContext -eq $ContextName) {
+        if ((Test-Property $config 'currentContext') -and $config.currentContext -eq $ContextName) {
           # Only the property currentContext goes; the rest of the file stays as it is. ConvertTo-Json would write
           # it again in another form, and Windows PowerShell 5.1 can write a list as an object there.
           $newText = $null
@@ -411,7 +416,7 @@ if (-not (Test-Path -LiteralPath $metaFile)) {
           }
           $check = $null
           if ($null -ne $newText) { $check = $newText | ConvertFrom-Json }
-          if ($null -eq $check -or $check.PSObject.Properties.Name -contains 'currentContext') {
+          if ($null -eq $check -or (Test-Property $check 'currentContext')) {
             Write-Problem "The current Docker context in $configFile stays ""$ContextName"": the script could not remove it. Run ""docker context use default"" after the script."
           } else {
             Write-Utf8File $configFile $newText
