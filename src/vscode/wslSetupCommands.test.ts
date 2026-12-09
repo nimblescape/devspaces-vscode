@@ -14,6 +14,8 @@ import { abortError } from '../core/ports';
 import { fakeVscode, resetFakeVscode } from './testing/fakeVscode';
 import { ControllerTexts } from './controllerTexts';
 import { WslSetupCommands, WslSetupTexts, type WslSetupCommandsDeps } from './wslSetupCommands';
+import type { VmReplacementStatus } from '../core/vm/vmReplacement';
+import { VmReplacementTexts } from './vmReplacementWindow';
 
 const { window } = fakeVscode;
 const FOLDER = 'C:\\Users\\ana\\AppData\\Local\\nimblescape\\devspaces\\wsl';
@@ -771,5 +773,99 @@ describe('the texts of the steps', () => {
     expect(WslSetupTexts.step({ kind: 'download', received: 0, total: 10 * 1_048_576 })).toBe('Downloading the VM of Devspaces: 0 of 10 MB.');
     expect(WslSetupTexts.step({ kind: 'register' })).toBe('Creating the WSL distribution.');
     expect(WslSetupTexts.step({ kind: 'start' })).toBe('Starting the WSL distribution and Docker. The first start can take some minutes.');
+  });
+});
+
+describe('the setup and the removal of the distribution during the replacement of the VM (R-VM-007)', () => {
+  const guard = (status: VmReplacementStatus) => ({
+    status: vi.fn(async () => status),
+    discard: vi.fn(async () => undefined),
+    // The lock of the replacement: free unless a replacement runs.
+    async whileNoReplacement<T>(task: () => Promise<T>): Promise<{ value: T } | undefined> {
+      return status === 'running' ? undefined : { value: await task() };
+    },
+  });
+
+  it('sets up nothing while a replacement runs or waits with saved data', async () => {
+    for (const status of ['running', 'pending'] as const) {
+      await commands({ replacement: guard(status) }).setUp();
+      expect(await commands({ replacement: guard(status) }).ensureDockerHost()).toBe('notUsed');
+      expect(window.showInformationMessage).toHaveBeenCalledWith(VmReplacementTexts.blocked(status));
+    }
+    expect(setup.registration).not.toHaveBeenCalled();
+    expect(setup.setUp).not.toHaveBeenCalled();
+  });
+
+  it('removes nothing while a replacement runs, and removes the saved data with the distribution while it waits', async () => {
+    registered('own');
+    const running = guard('running');
+    await commands({ replacement: running }).remove();
+    await commands({ replacement: running }).removeAndSetUpAgain();
+    expect(await commands({ replacement: running }).removeForComputer()).toBe(VmReplacementTexts.blocked('running'));
+    expect(setup.remove).not.toHaveBeenCalled();
+
+    const pending = guard('pending');
+    window.showWarningMessage.mockResolvedValue(WslSetupTexts.remove);
+    await commands({ replacement: pending }).remove();
+    expect(setup.remove).toHaveBeenCalledTimes(1);
+    expect(pending.discard).toHaveBeenCalledTimes(1);
+    registered('own');
+    expect(await commands({ replacement: pending }).removeForComputer()).toBeUndefined();
+    expect(pending.discard).toHaveBeenCalledTimes(2);
+  });
+
+  it('removes nothing while the saved data waits when the user was not asked (the button of a damaged disk)', async () => {
+    registered('own');
+    const pending = guard('pending');
+    await commands({ replacement: pending }).removeAndSetUpAgain();
+    expect(window.showInformationMessage).toHaveBeenCalledWith(VmReplacementTexts.blocked('pending'));
+    expect(setup.remove).not.toHaveBeenCalled();
+    expect(pending.discard).not.toHaveBeenCalled();
+    // A replacement that saved the data during the checks before the lock: nothing goes either.
+    const later = guard('none');
+    setup.checkWsl.mockImplementationOnce(async () => {
+      later.status.mockResolvedValue('pending');
+      return '2.6.1';
+    });
+    await commands({ replacement: later }).removeAndSetUpAgain();
+    expect(setup.remove).not.toHaveBeenCalled();
+    expect(later.discard).not.toHaveBeenCalled();
+    // After the question of "Remove and Set Up the VM Again…", the distribution and the saved data go.
+    await commands({ replacement: pending }).removeAndSetUpAgain(undefined, true);
+    expect(setup.remove).toHaveBeenCalledTimes(1);
+    expect(pending.discard).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks before Remove the WSL Distribution removes the saved data of a replacement without a distribution', async () => {
+    registered('none');
+    const pending = guard('pending');
+    // Declined: nothing goes, and the host stays.
+    await commands({ replacement: pending }).remove();
+    expect(questions()).toEqual([{ message: WslSetupTexts.confirmRemove, detail: WslSetupTexts.confirmRemoveDetail(FOLDER), button: WslSetupTexts.remove }]);
+    expect(setup.removeLeftovers).not.toHaveBeenCalled();
+    expect(pending.discard).not.toHaveBeenCalled();
+    // Confirmed: the saved data goes with the files of the setup.
+    window.showWarningMessage.mockResolvedValue(WslSetupTexts.remove);
+    await commands({ replacement: pending }).remove();
+    expect(setup.removeLeftovers).toHaveBeenCalledTimes(1);
+    expect(pending.discard).toHaveBeenCalledTimes(1);
+  });
+
+  it('asks nothing and keeps any file of the replacement when no data waits and the distribution is gone', async () => {
+    registered('none');
+    const none = guard('none');
+    await commands({ replacement: none }).remove();
+    expect(questions()).toEqual([]);
+    expect(setup.removeLeftovers).toHaveBeenCalledTimes(1);
+    expect(none.discard).not.toHaveBeenCalled();
+  });
+
+  it('keeps the saved data when the question of Remove Devspaces from This Computer named only the files of a setup', async () => {
+    // The old distribution is gone while the saved data waits for the new one.
+    registered('none');
+    const pending = guard('pending');
+    expect(await commands({ replacement: pending }).removeForComputer(true)).toBeUndefined();
+    expect(setup.removeLeftovers).toHaveBeenCalled();
+    expect(pending.discard).not.toHaveBeenCalled();
   });
 });

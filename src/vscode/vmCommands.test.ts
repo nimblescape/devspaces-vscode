@@ -11,6 +11,7 @@ import { LIMA_HOST } from '../core/docker/dockerHost';
 import type { VmState } from '../core/vm/vmState';
 import { fakeVscode, resetFakeVscode } from './testing/fakeVscode';
 import { VM_SETTINGS_QUERY, VmCommands, VmTexts, type VmCommandsDeps } from './vmCommands';
+import { VmReplacementTexts } from './vmReplacementWindow';
 
 const { window } = fakeVscode;
 const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn(), output: vi.fn() };
@@ -148,5 +149,27 @@ describe('VmCommands without a VM, and the settings', () => {
     expect(VM_SETTINGS_QUERY).toBe('@id:devspaces.vmMemoryGiB,devspaces.vmCpus');
     await vm({ hasSettings: false }).settings();
     expect(window.showInformationMessage).toHaveBeenCalledWith(VmTexts.settingsNotHere);
+  });
+});
+
+describe('VmCommands during a replacement of the VM (R-VM-007)', () => {
+  it('neither starts nor stops the VM while a replacement runs or waits with saved data, and removes it only while none runs', async () => {
+    const running = vm({ replacement: { status: async () => 'running' } });
+    await running.start();
+    await running.stop();
+    await running.reset();
+    expect(deps.start).not.toHaveBeenCalled();
+    expect(deps.stop).not.toHaveBeenCalled();
+    expect(deps.removeAndSetUpAgain).not.toHaveBeenCalled();
+    expect(window.showInformationMessage).toHaveBeenCalledWith(VmReplacementTexts.blocked('running'));
+
+    const pending = vm({ replacement: { status: async () => 'pending' } });
+    await pending.stop();
+    expect(deps.stop).not.toHaveBeenCalled();
+    expect(window.showInformationMessage).toHaveBeenCalledWith(VmReplacementTexts.blocked('pending'));
+    // Remove and Set Up Again goes on to its question while the saved data only waits.
+    window.showWarningMessage.mockResolvedValueOnce(VmTexts.reset);
+    await pending.reset();
+    expect(deps.removeAndSetUpAgain).toHaveBeenCalledTimes(1);
   });
 });

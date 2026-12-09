@@ -150,6 +150,24 @@ describe('the uninstall hook on Linux and macOS', () => {
     expect(lines()).toContain(`Another window sets up the VM of Devspaces now, so the folder ${devspacesRoot()} stays.`);
   });
 
+  // R-VM-007: the saved Docker data is the only copy of the devspaces of the VM until its new VM has it.
+  it('keeps the folder while the saved data of a replacement of the VM waits for the new VM, or while a replacement runs', async () => {
+    macOrLinuxFiles('linux', { vm: false });
+    const folder = path.join(devspacesRoot(), 'replacement');
+    write(path.join(folder, 'data.tar'), 'the Docker data of the old VM');
+    write(path.join(folder, 'state.json'), JSON.stringify({ phase: 'saved', from: 13, to: 14 }));
+    const first = setUp('linux');
+    await first.run();
+    expect(fs.existsSync(path.join(folder, 'data.tar'))).toBe(true);
+    expect(first.lines()).toContain(`The saved data of the VM of Devspaces waits for its new VM in ${folder}, so the folder ${devspacesRoot()} stays. The user guide says how to delete it (Uninstall).`);
+
+    fs.rmSync(folder, { recursive: true, force: true });
+    write(path.join(devspacesRoot(), 'replacement.lock', 'owner'), 'token of another window');
+    const second = setUp('linux');
+    await second.run();
+    expect(second.lines()).toContain(`A window replaces the VM of Devspaces now, so the folder ${devspacesRoot()} stays. The user guide says how to delete it (Uninstall).`);
+  });
+
   it('keeps the folder nimblescape when it holds more than the folder of Devspaces', async () => {
     macOrLinuxFiles('linux', { vm: false });
     write(path.join(home, '.nimblescape', 'other', 'file'), 'x');

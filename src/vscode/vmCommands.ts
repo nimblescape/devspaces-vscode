@@ -13,10 +13,12 @@ import * as vscode from 'vscode';
 import { errorMessage } from '../core/errors';
 import { Actions } from '../core/messages';
 import { isAbortError, type Logger } from '../core/ports';
+import type { VmReplacementGuard } from '../core/vm/vmReplacement';
 import type { VmState } from '../core/vm/vmState';
 import { showErrorMessage, showInformationMessage, showWarningMessage } from './notifications';
 import { withNotificationProgress } from './progress';
 import { SETTINGS_SECTION } from './settings';
+import { replacementBlock, VmReplacementTexts } from './vmReplacementWindow';
 
 /** User-visible texts of the commands of the VM (plain language). */
 export const VmTexts = {
@@ -70,6 +72,8 @@ export interface VmCommandsDeps {
   setUp: () => Promise<void>;
   /** The VM changed: the view "Docker Hosts" shows its state again, and reads it again when it is open (`reread`). */
   onDidChange: (reread: boolean) => void;
+  /** The replacement of the VM (R-VM-007): no start and no stop while it runs or waits, no removal while it runs. */
+  replacement?: Pick<VmReplacementGuard, 'status'>;
 }
 
 export class VmCommands {
@@ -79,6 +83,7 @@ export class VmCommands {
   async start(): Promise<void> {
     const host = this.deps.vmHost;
     if (host === undefined) return this.inform(VmTexts.noVm);
+    if (await this.replacementBlocks('use')) return;
     try {
       const state = await this.deps.state();
       if (state.kind === 'notSetUp') return this.offerSetUp();
@@ -101,6 +106,7 @@ export class VmCommands {
    */
   async stop(): Promise<void> {
     if (this.deps.vmHost === undefined) return this.inform(VmTexts.noVm);
+    if (await this.replacementBlocks('use')) return;
     try {
       const state = await this.deps.state();
       if (state.kind === 'notSetUp') return this.offerSetUp();
@@ -148,6 +154,7 @@ export class VmCommands {
   /** "Remove and Set Up the VM Again…": asks first, then removes the VM and sets up a new one. Never throws. */
   async reset(): Promise<void> {
     if (this.deps.vmHost === undefined) return this.inform(VmTexts.noVm);
+    if (await this.replacementBlocks('removal')) return;
     try {
       const state = await this.deps.state();
       if (state.kind === 'notSetUp') return this.offerSetUp();
@@ -166,6 +173,13 @@ export class VmCommands {
   async settings(): Promise<void> {
     if (!this.deps.hasSettings) return this.inform(VmTexts.settingsNotHere);
     await vscode.commands.executeCommand('workbench.action.openSettings', VM_SETTINGS_QUERY);
+  }
+
+  /** Whether the replacement of the VM stops the command (replacementBlock), after its message. Never throws. */
+  private async replacementBlocks(flow: 'use' | 'removal'): Promise<boolean> {
+    const blocked = await replacementBlock(this.deps.replacement, flow);
+    if (blocked !== undefined) this.inform(VmReplacementTexts.blocked(blocked));
+    return blocked !== undefined;
   }
 
   /** The message that the VM is not set up, with its setup; not awaited, so that the command ends. */

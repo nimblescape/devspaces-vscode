@@ -10,7 +10,6 @@
 // distribution; the VM upgrades its packages itself (R-VM-007). The removal is `wsl --unregister devspaces`. Whether
 // Devspaces set up the distribution comes from the registry of the Windows user (the folder of its virtual disk). No
 // `vscode`.
-import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -20,7 +19,7 @@ import { LockTimeoutError, withLockFolder } from '../storage/lockFolder';
 import { errorCode } from '../storage/paths';
 import { envValue } from './dockerCli';
 import { WSL_DISTRIBUTION, WSL_LIST_ARGS, WSL_START_ATTEMPTS, parseWslList, wslCommandArgs, wslEnv, wslStartTimedOut, wslText } from './dockerHost';
-import { downloadVmImage, VM_IMAGE_PIN, vmImageFile, type DownloadVmImageOptions, type VmImageFile, type VmImagePin } from '../vm/vmImage';
+import { downloadVmImage, verifiedFileSize, VM_IMAGE_PIN, vmImageFile, type DownloadVmImageOptions, type VmImageFile, type VmImagePin } from '../vm/vmImage';
 
 /** `wsl --install --from-file`, with `--name` and `--location`, needs WSL 2.4.4 or later. */
 export const WSL_FROM_FILE_VERSION: readonly [number, number, number] = [2, 4, 4];
@@ -536,6 +535,20 @@ export class WslSetup {
   }
 
   /**
+   * Whether the registry names a distribution `devspaces` whose folder is outside of the folder of Devspaces: one that
+   * the user registered. A distribution that WSL lists without such an entry (a registration or a removal that did not
+   * end) is none. Throws WslSetupError `registryFailed` when the registry cannot be read.
+   */
+  async userDistribution(signal?: AbortSignal): Promise<boolean> {
+    const folders = await this.distributionFolders(signal);
+    if (folders === undefined) {
+      throw new WslSetupError('registryFailed', `The registry (${LXSS_KEY}) cannot be read, so Devspaces cannot tell whether the distribution ${WSL_DISTRIBUTION} is of the user.`);
+    }
+    const diskFolder = folders.get(WSL_DISTRIBUTION);
+    return diskFolder !== undefined && !(await isWithinResolved(diskFolder, this.deps.folder));
+  }
+
+  /**
    * Runs `task` while this window holds the lock of the setup for all windows of the Windows user (the lock folder
    * `<folder>.lock`, withLockFolder), so that two windows never set up or remove the distribution at the same time.
    * Undefined, without `task`, while another window holds it.
@@ -731,7 +744,7 @@ export class WslSetup {
    */
   private async downloadImage(image: WslImage, file: string, onStep: (step: WslSetupStep) => void, signal?: AbortSignal): Promise<void> {
     const sha256 = image.digest.slice('sha256:'.length);
-    const kept = await fileSize(file, sha256);
+    const kept = await verifiedFileSize(file, sha256);
     if (kept !== undefined) {
       this.deps.logger.info(`The .wsl file of the VM of Devspaces of an earlier setup is used again: ${file} has the SHA-256 ${sha256} of the pin.`);
       onStep({ kind: 'download', received: kept, total: kept });
@@ -953,22 +966,6 @@ export class WslSetup {
       if (options.signal?.aborted) throw abortError();
       throw new WslSetupError(errorCode(error) === 'ENOENT' ? 'wslMissing' : 'wslNotAnswering', `wsl.exe could not be started: ${errorMessage(error)}`);
     }
-  }
-}
-
-/**
- * The size of the regular file `file` (not a link) when it has the SHA-256 `sha256` (hex in lower case); undefined when
- * it is missing, cannot be read, or has another content.
- */
-async function fileSize(file: string, sha256: string): Promise<number | undefined> {
-  try {
-    const stat = await fs.promises.lstat(file);
-    if (!stat.isFile()) return undefined;
-    const hash = crypto.createHash('sha256');
-    for await (const chunk of fs.createReadStream(file)) hash.update(chunk as Buffer);
-    return hash.digest('hex') === sha256 ? stat.size : undefined;
-  } catch {
-    return undefined;
   }
 }
 

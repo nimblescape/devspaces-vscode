@@ -27,10 +27,12 @@ import { errorMessage } from '../core/errors';
 import { Actions, dockerHostReason } from '../core/messages';
 import { isAbortError, type Logger } from '../core/ports';
 import type { LinkUri, VmForFlowResult } from '../core/types';
+import type { VmReplacementGuard } from '../core/vm/vmReplacement';
 import { DockerSetupUiTexts } from './dockerSetup';
 import { showErrorMessage, showInformationMessage, showWarningMessage } from './notifications';
 import { ControllerTexts } from './controllerTexts';
 import { withNotificationProgress } from './progress';
+import { replacementBlock, VmReplacementTexts } from './vmReplacementWindow';
 
 /** The part of the bar of the setup that the download fills with its bytes, in percent. */
 const DOWNLOAD_PART = 70;
@@ -185,6 +187,11 @@ export interface WslSetupCommandsDeps {
    * integration with the default distribution of WSL when the distribution is that default (`isDefault`). Never rejects.
    */
   dockerDesktopIntegrates?: (isDefault: boolean) => Promise<boolean>;
+  /**
+   * The replacement of the VM (R-VM-007): no setup while it runs or waits with saved data, no removal while it runs;
+   * after a removal, its saved data goes too, because the question of the removal said that every devspace goes.
+   */
+  replacement?: VmReplacementGuard;
 }
 
 export class WslSetupCommands {
@@ -261,6 +268,7 @@ export class WslSetupCommands {
       this.inform(this.deps.isWindows ? WslSetupTexts.noLocalAppData : WslSetupTexts.notWindows);
       return 'notUsed';
     }
+    if (await this.replacementBlocks('use')) return 'notUsed';
     if (!this.start()) return 'notUsed';
     try {
       const plan = await this.withProgress(WslSetupTexts.checking, async (signal): Promise<{ registration: 'own' } | { registration: 'foreign' } | { registration: 'none'; image: WslImage }> => {
@@ -360,6 +368,7 @@ export class WslSetupCommands {
       this.inform(this.deps.isWindows ? WslSetupTexts.noLocalAppData : WslSetupTexts.notWindows);
       return;
     }
+    if (await this.replacementBlocks('removal')) return;
     if (!this.start()) return;
     try {
       const registration = await this.withProgress(WslSetupTexts.checking, (signal) => this.removalCheck(setup, signal));
@@ -369,31 +378,40 @@ export class WslSetupCommands {
         return;
       }
       if (registration === 'none') {
+        // While the saved data of a replacement waits for the new distribution, it holds the devspaces of the old one:
+        // the same question as for a distribution, and then the data goes too. Else nothing is asked, and it stays.
+        const pending = (await this.deps.replacement?.status().catch(() => 'none' as const)) === 'pending';
+        if (pending && !(await this.confirm(WslSetupTexts.confirmRemove, WslSetupTexts.confirmRemoveDetail(folder), WslSetupTexts.remove))) return;
         // Removed by hand, or a setup that did not end: the host leaves the list, and the files of that setup go. Under
         // the lock of all windows, as below, and only while no other window has set up the distribution meanwhile.
-        const cleaned = await setup.locked(async () => {
-          if ((await this.removalCheck(setup)) !== 'none') return false;
-          await this.deps.forgetHost(WSL_HOST).catch((error: unknown) => {
-            this.deps.logger.warn(`${WSL_HOST} could not be removed from the list of Devspaces: ${errorMessage(error)}`);
-          });
-          await this.removeGone(setup);
-          return true;
-        });
-        if (this.finished(cleaned)) this.inform(WslSetupTexts.notInstalled);
+        const outer = await this.whileNoReplacement(() =>
+          setup.locked(async () => {
+            if ((await this.removalCheck(setup)) !== 'none') return false;
+            await this.deps.forgetHost(WSL_HOST).catch((error: unknown) => {
+              this.deps.logger.warn(`${WSL_HOST} could not be removed from the list of Devspaces: ${errorMessage(error)}`);
+            });
+            await this.removeGone(setup, pending);
+            return true;
+          }),
+        );
+        if (outer !== undefined && this.finished(outer.value)) this.inform(WslSetupTexts.notInstalled);
         return;
       }
       if (!(await this.confirm(WslSetupTexts.confirmRemove, WslSetupTexts.confirmRemoveDetail(folder), WslSetupTexts.remove))) return;
       // `wsl --unregister` is not cancelled: a half removed distribution would help nobody. The host leaves the list
       // under the lock too, so that a setup in another window afterwards keeps its host.
-      const done = await setup.locked(async () =>
-        withNotificationProgress({ title: WslSetupTexts.removing }, async () => {
-          if ((await this.removalCheck(setup)) !== 'own') return false;
-          const folderGone = await this.unregister(setup);
-          const forgotten = await this.deps.forgetHost(WSL_HOST).catch((error: unknown) => ({ error }));
-          return { folderGone, forgotten };
-        }),
+      const outer = await this.whileNoReplacement(() =>
+        setup.locked(async () =>
+          withNotificationProgress({ title: WslSetupTexts.removing }, async () => {
+            if ((await this.removalCheck(setup)) !== 'own') return false;
+            const folderGone = await this.unregister(setup);
+            const forgotten = await this.deps.forgetHost(WSL_HOST).catch((error: unknown) => ({ error }));
+            return { folderGone, forgotten };
+          }),
+        ),
       );
-      const result = this.finished(done);
+      if (outer === undefined) return;
+      const result = this.finished(outer.value);
       if (result === undefined) return;
       if (typeof result.forgotten === 'object') {
         // The distribution is gone; only the list of Devspaces still names it.
@@ -422,32 +440,40 @@ export class WslSetupCommands {
     const { setup, folder, logger } = this.deps;
     if (setup === undefined || folder === undefined) return undefined;
     if (this.running) return WslSetupTexts.busy;
+    const blocked = await replacementBlock(this.deps.replacement, 'removal');
+    if (blocked !== undefined) return VmReplacementTexts.blocked(blocked);
     this.running = true;
     try {
-      const done = await setup.locked(async () => {
-        const registration = await this.removalCheck(setup);
-        if (registration === 'foreign') {
-          // Not of Devspaces, so it is no part of Devspaces that stays; the files of a setup of Devspaces that did not
-          // end are in the folder of Devspaces, where the disk of that distribution is not.
-          await setup.removeLeftovers();
-          return 'foreign' as const;
-        }
-        if (registration === 'none') {
-          await setup.removeLeftovers();
-        } else if (onlyLeftovers) {
-          // The question named only the files of a setup: a distribution that was set up meanwhile stays.
-          return 'setUp' as const;
-        } else {
-          this.deps.beforeRemove?.();
-          // The next step of that command removes what no distribution uses in the folder, and names what stays.
-          if (!(await setup.remove())) logger.warn(`The WSL distribution ${WSL_DISTRIBUTION} was removed, but its folder ${folder} stays.`);
-        }
-        await this.deps.forgetHost(WSL_HOST).catch((error: unknown) => {
-          // The distribution is gone; the list of Devspaces in the storage of VS Code goes with the extension.
-          logger.warn(`${WSL_HOST} could not be removed from the list of Devspaces: ${errorMessage(error)}`);
+      const removal = () =>
+        setup.locked(async () => {
+          const registration = await this.removalCheck(setup);
+          if (registration === 'foreign') {
+            // Not of Devspaces, so it is no part of Devspaces that stays; the files of a setup of Devspaces that did not
+            // end are in the folder of Devspaces, where the disk of that distribution is not.
+            await setup.removeLeftovers();
+            return 'foreign' as const;
+          }
+          if (registration === 'none') {
+            await setup.removeLeftovers();
+          } else if (onlyLeftovers) {
+            // The question named only the files of a setup: a distribution that was set up meanwhile stays.
+            return 'setUp' as const;
+          } else {
+            this.deps.beforeRemove?.();
+            // The next step of that command removes what no distribution uses in the folder, and names what stays.
+            if (!(await setup.remove())) logger.warn(`The WSL distribution ${WSL_DISTRIBUTION} was removed, but its folder ${folder} stays.`);
+          }
+          await this.deps.forgetHost(WSL_HOST).catch((error: unknown) => {
+            // The distribution is gone; the list of Devspaces in the storage of VS Code goes with the extension.
+            logger.warn(`${WSL_HOST} could not be removed from the list of Devspaces: ${errorMessage(error)}`);
+          });
+          // The question named only the files of a setup, not the saved data of a replacement: it stays (and so does the folder).
+          if (!onlyLeftovers) await this.deps.replacement?.discard();
+          return 'gone' as const;
         });
-        return 'gone' as const;
-      });
+      const outer = this.deps.replacement === undefined ? { value: await removal() } : await this.deps.replacement.whileNoReplacement(removal);
+      if (outer === undefined) return VmReplacementTexts.blocked('running');
+      const done = outer.value;
       if (done === undefined) return WslSetupTexts.busyElsewhere;
       if (done.value === 'gone') this.deps.distributionGone?.();
       if (done.value === 'foreign') logger.info(`The WSL distribution ${WSL_DISTRIBUTION} was not set up by Devspaces; it is not removed.`);
@@ -473,14 +499,17 @@ export class WslSetupCommands {
    * a new distribution as for a link (ensureDockerHost), which Devspaces uses afterwards. Then `retry`, the Try again of
    * the operation that failed, when Devspaces uses the new distribution. The host stays in the list of Devspaces
    * meanwhile, so that no other Docker takes its place; when the new setup does not end, it leaves the list
-   * (forgetHostWhenGone). A distribution that Devspaces did not set up is not removed. Never throws.
+   * (forgetHostWhenGone). A distribution that Devspaces did not set up is not removed. `asked`: the user answered the
+   * question of "Remove and Set Up the VM Again…" (vmCommands.ts), which says that the devspaces go; only then the saved
+   * data of a replacement that waits goes too, else nothing is removed while it waits. Never throws.
    */
-  async removeAndSetUpAgain(retry?: () => unknown): Promise<void> {
+  async removeAndSetUpAgain(retry?: () => unknown, asked = false): Promise<void> {
     const { setup, folder } = this.deps;
     if (setup === undefined || folder === undefined) {
       this.inform(this.deps.isWindows ? WslSetupTexts.noLocalAppData : WslSetupTexts.notWindows);
       return;
     }
+    if (await this.replacementBlocks(asked ? 'removal' : 'use')) return;
     if (!this.start()) return;
     let removed = false;
     try {
@@ -492,16 +521,21 @@ export class WslSetupCommands {
         await setup.image();
       });
       // `wsl --unregister` is not cancelled, as in remove. Under the lock of all windows, with the registration of then.
-      const done = await setup.locked(async () =>
-        withNotificationProgress({ title: WslSetupTexts.removing }, async () => {
-          const registration = await this.removalCheck(setup);
-          if (registration === 'foreign') return registration;
-          if (registration === 'none') await this.removeGone(setup);
-          else if (!(await this.unregister(setup))) this.deps.logger.warn(`The folder of the WSL distribution ${WSL_DISTRIBUTION} stays: ${folder}`);
-          return 'removed' as const;
-        }),
+      const outer = await this.whileNoReplacement(() =>
+        setup.locked(async () =>
+          withNotificationProgress({ title: WslSetupTexts.removing }, async () => {
+            // A replacement may have saved the data during the checks above: without the question, it stays.
+            if (!asked && (await this.deps.replacement?.status().catch(() => 'none' as const)) === 'pending') return 'pending' as const;
+            const registration = await this.removalCheck(setup);
+            if (registration === 'foreign') return registration;
+            if (registration === 'none') await this.removeGone(setup, true);
+            else if (!(await this.unregister(setup))) this.deps.logger.warn(`The folder of the WSL distribution ${WSL_DISTRIBUTION} stays: ${folder}`);
+            return 'removed' as const;
+          }),
+        ),
       );
-      const result = this.finished(done);
+      const result = outer === undefined ? undefined : this.finished(outer.value);
+      if (result === 'pending') this.inform(VmReplacementTexts.blocked('pending'));
       if (result === 'foreign') {
         this.deps.logger.info(`The WSL distribution ${WSL_DISTRIBUTION} was not set up by Devspaces; it is not removed.`);
         this.inform(WslSetupTexts.foreignRemove);
@@ -550,13 +584,18 @@ export class WslSetupCommands {
   private async unregister(setup: NonNullable<WslSetupCommandsDeps['setup']>): Promise<boolean> {
     this.deps.beforeRemove?.();
     const folderGone = await setup.remove();
+    await this.deps.replacement?.discard();
     await this.deps.forgetDistribution?.();
     return folderGone;
   }
 
-  /** The files of a setup of a distribution that is gone (WslSetup.removeLeftovers), and forgetDistribution. Under the lock. */
-  private async removeGone(setup: NonNullable<WslSetupCommandsDeps['setup']>): Promise<void> {
+  /**
+   * The files of a setup of a distribution that is gone (WslSetup.removeLeftovers), and forgetDistribution. Under the
+   * lock. `discard`: a question said that every devspace of the VM goes, so the saved data of a replacement goes too.
+   */
+  private async removeGone(setup: NonNullable<WslSetupCommandsDeps['setup']>, discard: boolean): Promise<void> {
     await setup.removeLeftovers();
+    if (discard) await this.deps.replacement?.discard();
     await this.deps.forgetDistribution?.();
   }
 
@@ -580,6 +619,25 @@ export class WslSetupCommands {
     else if (done.value === false) this.inform(WslSetupTexts.changedElsewhere);
     else return done.value;
     return undefined;
+  }
+
+  /**
+   * Runs a removal of the distribution (`task`) under the lock of the replacement, so that no replacement starts
+   * meanwhile; undefined, after its message, while one runs. Never throws for the lock.
+   */
+  private async whileNoReplacement<T>(task: () => Promise<T>): Promise<{ value: T } | undefined> {
+    const { replacement } = this.deps;
+    if (replacement === undefined) return { value: await task() };
+    const done = await replacement.whileNoReplacement(task);
+    if (done === undefined) this.inform(VmReplacementTexts.blocked('running'));
+    return done;
+  }
+
+  /** Whether the replacement of the VM stops the flow (replacementBlock), after its message. Never throws. */
+  private async replacementBlocks(flow: 'use' | 'removal'): Promise<boolean> {
+    const blocked = await replacementBlock(this.deps.replacement, flow);
+    if (blocked !== undefined) this.inform(VmReplacementTexts.blocked(blocked));
+    return blocked !== undefined;
   }
 
   /**

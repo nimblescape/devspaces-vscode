@@ -7,6 +7,8 @@
 // the `.wsl` file for WSL and the disk for Lima. Devspaces downloads a file over HTTPS without a login and without a
 // Docker CLI: the anonymous token of the registry for a pull, then the blob of its digest, which ghcr.io redirects to the
 // storage of GitHub. The SHA-256 of the digest checks the file. No `vscode`.
+import * as crypto from 'crypto';
+import * as fs from 'fs';
 import { downloadFile, nodeHttpsGet, type HttpGet } from '../docker/dockerDownload';
 import pinFile from './vmImagePin.json';
 
@@ -123,4 +125,21 @@ async function pullToken(host: string, repository: string, get: HttpGet, signal:
   }
   if (typeof token !== 'string' || token === '' || /[\s]/.test(token)) throw new Error(`The token of ${host} for ${repository}: no token in the answer.`);
   return token;
+}
+
+/**
+ * The size of the regular file `file` (not a link) when it has the SHA-256 `sha256` (hex in lower case); undefined when
+ * it is missing, cannot be read, or has another content. For a download that a setup or the replacement of the VM uses
+ * again.
+ */
+export async function verifiedFileSize(file: string, sha256: string): Promise<number | undefined> {
+  try {
+    const stat = await fs.promises.lstat(file);
+    if (!stat.isFile()) return undefined;
+    const hash = crypto.createHash('sha256');
+    for await (const chunk of fs.createReadStream(file)) hash.update(chunk as Buffer);
+    return hash.digest('hex') === sha256 ? stat.size : undefined;
+  } catch {
+    return undefined;
+  }
 }

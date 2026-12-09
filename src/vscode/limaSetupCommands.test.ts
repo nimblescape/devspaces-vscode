@@ -13,6 +13,8 @@ import { LimaSetupError, type LimaSetupStep } from '../core/vm/limaSetup';
 import { fakeVscode, resetFakeVscode } from './testing/fakeVscode';
 import { ControllerTexts } from './controllerTexts';
 import { LimaSetupCommands, LimaSetupTexts, type LimaSetupCommandsDeps } from './limaSetupCommands';
+import type { VmReplacementStatus } from '../core/vm/vmReplacement';
+import { VmReplacementTexts } from './vmReplacementWindow';
 
 const { window } = fakeVscode;
 const FOLDER = '/Users/ana/.nimblescape/devspaces';
@@ -320,5 +322,59 @@ describe('the removal of the VM for Remove Devspaces from This Computer… (R-GE
     expect(await commands({ forgetHost }).removeForComputer()).toBeUndefined();
     expect(logger.warn).toHaveBeenCalledWith(`${LIMA_HOST} could not be removed from the list of Devspaces: EBUSY`);
     expect(await commands({ setup: undefined }).removeForComputer()).toBeUndefined();
+  });
+});
+
+describe('the setup and the removal of the VM during its replacement (R-VM-007)', () => {
+  const guard = (status: VmReplacementStatus) => ({
+    status: vi.fn(async () => status),
+    discard: vi.fn(async () => undefined),
+    // The lock of the replacement: free unless a replacement runs.
+    async whileNoReplacement<T>(task: () => Promise<T>): Promise<{ value: T } | undefined> {
+      return status === 'running' ? undefined : { value: await task() };
+    },
+  });
+
+  it('sets up nothing while a replacement runs or waits with saved data', async () => {
+    for (const status of ['running', 'pending'] as const) {
+      await commands({ replacement: guard(status) }).setUp();
+      expect(window.showInformationMessage).toHaveBeenCalledWith(VmReplacementTexts.blocked(status));
+    }
+    expect(setup.setUp).not.toHaveBeenCalled();
+  });
+
+  it('removes nothing while a replacement runs, and removes the saved data with the VM while it waits', async () => {
+    const running = guard('running');
+    await commands({ replacement: running }).remove();
+    await commands({ replacement: running }).removeAndSetUpAgain();
+    expect(await commands({ replacement: running }).removeForComputer()).toBe(VmReplacementTexts.blocked('running'));
+    expect(setup.remove).not.toHaveBeenCalled();
+    expect(window.showWarningMessage).not.toHaveBeenCalled();
+
+    const pending = guard('pending');
+    window.showWarningMessage.mockResolvedValueOnce(LimaSetupTexts.remove);
+    await commands({ replacement: pending }).remove();
+    expect(setup.remove).toHaveBeenCalledTimes(1);
+    expect(pending.discard).toHaveBeenCalledTimes(1);
+    expect(await commands({ replacement: pending }).removeForComputer()).toBeUndefined();
+    expect(pending.discard).toHaveBeenCalledTimes(2);
+  });
+
+  it('removes nothing when a replacement took its lock while the question was open', async () => {
+    const racing = { ...guard('none'), whileNoReplacement: async () => undefined };
+    window.showWarningMessage.mockResolvedValueOnce(LimaSetupTexts.remove);
+    await commands({ replacement: racing }).remove();
+    expect(setup.remove).not.toHaveBeenCalled();
+    expect(racing.discard).not.toHaveBeenCalled();
+    expect(window.showInformationMessage).toHaveBeenCalledWith(VmReplacementTexts.blocked('running'));
+    expect(await commands({ replacement: racing }).removeForComputer()).toBe(VmReplacementTexts.blocked('running'));
+    expect(setup.remove).not.toHaveBeenCalled();
+  });
+
+  it('keeps the saved data when the question of Remove Devspaces from This Computer named only the files of a setup', async () => {
+    const pending = guard('pending');
+    expect(await commands({ replacement: pending }).removeForComputer(true)).toBeUndefined();
+    expect(setup.remove).toHaveBeenCalledWith(true);
+    expect(pending.discard).not.toHaveBeenCalled();
   });
 });

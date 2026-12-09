@@ -43,6 +43,7 @@ import { CONNECTED_CONTEXT_KEY, Controller, HELPER_BUILDS_STOP_WAIT_MS, type Con
 import { placeholderRepositoryInfo } from './targets';
 import { ComputerCleanupTexts } from './computerCleanup';
 import { ControllerTexts } from './controllerTexts';
+import { VmReplacementTexts } from './vmReplacementWindow';
 import { DisconnectRequests } from './disconnectRequests';
 import { DOUBLE_CLICK_INTERVAL_MS, type ListOpenMode } from './rowActivation';
 import { DEFAULT_SETTINGS, SETTINGS_SECTION } from './settings';
@@ -308,6 +309,8 @@ function createHarness(
     updateImagesNow?: ControllerDeps['updateImagesNow'];
     /** The step "Docker start" that "Update All Images Now" runs in its progress. Default: none. */
     startDocker?: ControllerDeps['startDocker'];
+    /** The replacement of the VM (R-VM-007). Default: none. */
+    vmReplacementBlock?: ControllerDeps['vmReplacementBlock'];
     /** The longest wait of a removal for the background builds of the helper image (default 60 s). */
     helperBuildsStopWaitMs?: number;
     /** The view "Docker Hosts" and the commands of the VM of Devspaces. Default: none. */
@@ -508,6 +511,7 @@ function createHarness(
     computerCleanup: options.computerCleanup,
     updateImagesNow: options.updateImagesNow,
     startDocker: options.startDocker,
+    vmReplacementBlock: options.vmReplacementBlock,
     dockerHosts: options.dockerHosts,
     vm: options.vm,
     listOpenMode: () => listOpenMode.value,
@@ -3344,6 +3348,22 @@ describe('Remove Devspaces from This Docker Engine…', () => {
     expect(startDocker).toHaveBeenCalledTimes(1);
     expect(update).toHaveBeenCalledTimes(1);
     expect(startDocker.mock.invocationCallOrder[0]).toBeLessThan(update.mock.invocationCallOrder[0]);
+  });
+
+  // Mutation: without the check of the replacement, the Docker start and the request run on a VM that is replaced.
+  it('Update All Images Now waits while the VM of the Docker host is replaced (R-VM-007)', async () => {
+    const update = vi.fn(async (_target: DockerTarget, _signal: AbortSignal) => {});
+    const startDocker = vi.fn(async () => {});
+    let status: 'running' | 'pending' | undefined = 'running';
+    onBuildBox(removalFake(), BUILD_BOX, { updateImagesNow: update, startDocker, vmReplacementBlock: async (host) => (host === 'build-box' ? status : undefined) });
+    await run('updateImagesNow');
+    expect(infoMessages()).toEqual([VmReplacementTexts.blocked('running')]);
+    expect(h.logger.info).toHaveBeenCalledWith('Update All Images Now did not run: the VM of Devspaces is being replaced by a new VM (running).');
+    expect(startDocker).not.toHaveBeenCalled();
+    expect(update).not.toHaveBeenCalled();
+    status = undefined;
+    await run('updateImagesNow');
+    expect(update).toHaveBeenCalledTimes(1);
   });
 
   // The Docker start can take long, and a removal in another window does not see the request: the request would set

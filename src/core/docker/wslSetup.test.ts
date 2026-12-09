@@ -315,6 +315,15 @@ describe('WslSetup.registration', () => {
     expect(others.calls).toHaveLength(1);
   });
 
+  it('names a distribution of the user only from the registry, with a folder outside of the folder of Devspaces', async () => {
+    const list = () => ok('devspaces\r\n');
+    await expect(setup({ runner: wslRunner(list, { devspaces: 'D:\\mine' }) }).userDistribution()).resolves.toBe(true);
+    await expect(setup({ runner: wslRunner(list, { devspaces: path.join(folder, 'disk') }) }).userDistribution()).resolves.toBe(false);
+    // Listed by WSL, but not in the registry: a registration or a removal that did not end.
+    await expect(setup({ runner: wslRunner(list, { Ubuntu: 'C:\\WSL\\Ubuntu' }) }).userDistribution()).resolves.toBe(false);
+    await expect(setup({ runner: wslRunner(list, failed('ERROR: access denied')) }).userDistribution()).rejects.toMatchObject({ problem: 'registryFailed' });
+  });
+
   it('takes the registry when the list of WSL fails, so that a failed list does not hide the distribution', async () => {
     const runner = wslRunner(() => failed('Wsl/Service/E_UNEXPECTED'), { devspaces: path.join(folder, 'disk') });
     await expect(setup({ runner }).registration()).resolves.toBe('own');

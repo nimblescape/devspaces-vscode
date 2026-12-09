@@ -15,8 +15,8 @@ import { errorMessage } from '../errors';
 import { abortError, isAbortError, type Logger, type ProcessRunner } from '../ports';
 import { LockTimeoutError, withLockFolder } from '../storage/lockFolder';
 import { pathState } from '../storage/paths';
-import { downloadVmImage, vmImageFile, type DownloadVmImageOptions } from './vmImage';
-import { LIMA_INSTANCE, LimaInstance, limaConfig, limaEnv, limaResources, LIMA_SETUP_LOCK_TIMINGS, limaSetupLockFolder, limaSshArgs, type LimaResources } from './limaInstance';
+import { downloadVmImage, verifiedFileSize, vmImageFile, type DownloadVmImageOptions } from './vmImage';
+import { LIMA_INSTANCE, LimaInstance, limaConfig, limaEnv, limaResources, LIMA_SETUP_LOCK_TIMINGS, limaSetupLockFolder, limaSshArgs, type LimaPaths, type LimaResources } from './limaInstance';
 import type { LimaVm } from './limaVm';
 
 /** Why the setup cannot run or failed. */
@@ -90,6 +90,15 @@ function kvmState(): 'ok' | 'missing' | 'access' {
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT' ? 'missing' : 'access';
   }
+}
+
+/**
+ * The file of the disk of the image that the creation of the VM takes (`<root>/download/devspaces-vm-<arch>.qcow2`): it
+ * downloads it there, or uses the file that is there when it has the SHA-256 of the pin, and removes it after the
+ * creation (Lima keeps its own copy).
+ */
+export function limaDiskDownload(paths: Pick<LimaPaths, 'download'>, arch: string): string {
+  return path.join(paths.download, `devspaces-vm-${arch}.qcow2`);
 }
 
 export class LimaSetup {
@@ -234,13 +243,20 @@ export class LimaSetup {
     const digest = (this.deps.imageDigest ?? (() => vmImageFile('lima', arch)?.digest))();
     if (digest === undefined) throw new LimaSetupError('imageMissing', 'The image of the VM of Devspaces is not published yet.');
     const { download, root } = vm.paths;
-    const disk = path.join(download, `devspaces-vm-${arch}.qcow2`);
+    const disk = limaDiskDownload(vm.paths, arch);
     try {
       await fs.promises.mkdir(download, { recursive: true });
       onStep({ kind: 'download', received: 0, total: undefined });
-      await this.step(() =>
-        (this.deps.downloadImage ?? downloadVmImage)({ kind: 'lima', arch, target: disk, signal, onProgress: (received, total) => onStep({ kind: 'download', received, total }) }),
-      );
+      // The replacement of the VM (R-VM-007) downloads the disk before it removes the old VM and puts it here.
+      const kept = await verifiedFileSize(disk, digest.slice('sha256:'.length));
+      if (kept !== undefined) {
+        logger.info(`The disk of the VM of Devspaces that is already downloaded is used: ${disk} has the SHA-256 of the pin.`);
+        onStep({ kind: 'download', received: kept, total: kept });
+      } else {
+        await this.step(() =>
+          (this.deps.downloadImage ?? downloadVmImage)({ kind: 'lima', arch, target: disk, signal, onProgress: (received, total) => onStep({ kind: 'download', received, total }) }),
+        );
+      }
       const machine = this.deps.machine ?? { totalMemory: os.totalmem(), cpus: os.availableParallelism() };
       const resources = limaResources(machine.totalMemory, machine.cpus, this.deps.resources?.() ?? {});
       const config = path.join(root, 'lima.yaml');

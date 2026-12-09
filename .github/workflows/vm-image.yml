@@ -27,7 +27,11 @@
 #                 in the past starts the stopped VM and a stand-in of the
 #                 Monitor, and the VM powers itself off again. Last, the
 #                 row of the VM in the view "Docker Hosts" (R-VM-010): its
-#                 state without a start, Stop the VM and Remove the VM.
+#                 state without a start, Stop the VM and Remove the VM. Then
+#                 the replacement of the VM by a new VM (R-VM-007) with a pin
+#                 that names a newer release of Debian: it waits while a
+#                 devspace runs, then a new VM gets the volumes, the images
+#                 and the devspace containers of the old one.
 #                 macOS (Apple Virtualization) gets a manual test.
 #   push          Only on the main branch, and only when build, kernel check,
 #                 start test and lima test passed: scripts/vm-image.mjs pushes
@@ -223,8 +227,9 @@ jobs:
     needs: build
     runs-on: ubuntu-24.04
     # Two waits for the power-off by the idle check (up to 8 minutes each),
-    # and the wait of 5 minutes of the scheduled task.
-    timeout-minutes: 45
+    # the wait of 5 minutes of the scheduled task, and two more VMs for the
+    # test of the replacement.
+    timeout-minutes: 55
     steps:
       - name: Check out the source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
