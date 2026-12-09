@@ -963,7 +963,13 @@ export class VmReplacement implements VmReplacementGuard {
       volumes: result.volumes,
       containers: result.containers,
     };
-    await this.writeState(state);
+    try {
+      await retryTransient(() => this.writeState(state));
+    } catch (error) {
+      // Without the state `saved`, the file is no copy of the devspaces: the old VM stays the VM, with its Docker again.
+      await this.dropSave(`The state of the save of the data of ${this.deps.platform.name} could not be written`, true);
+      throw new VmReplacementError(false, `The state of the replacement could not be written: ${errorMessage(error)}`);
+    }
     logger.info(
       `The Docker data of ${this.deps.platform.name} is saved in ${this.paths.data}: ${outcome.bytes} bytes, SHA-256 ${outcome.sha256}, ${result.volumes} named volumes and ${result.containers} devspace containers.`,
     );
@@ -983,8 +989,19 @@ export class VmReplacement implements VmReplacementGuard {
     let state = saved;
     try {
       if (await platform.exists()) {
-        const vm = await this.release();
-        if (vm.release < state.to) {
+        const vm = await this.release().catch(async (error: unknown) => {
+          // A new VM whose setup was cut (its window ended) may not start at all. It holds nothing that the file does not
+          // hold (the flows of the user wait), so it goes and is set up again; any other VM that does not answer stays.
+          if (state.creating !== true) throw error;
+          logger.warn(`${name} does not answer (${errorMessage(error)}). It is the new VM of the replacement, whose setup did not end; Devspaces removes it and sets it up again.`);
+          await this.ensureHeld();
+          report({ kind: 'remove' });
+          await this.removeUnfinished();
+          return undefined;
+        });
+        if (vm === undefined) {
+          // Removed above: set up below.
+        } else if (vm.release < state.to) {
           if (state.token === undefined || vm.source !== state.token) {
             throw new VmReplacementError(true, `${name} has Debian ${vm.release}, but it is not the old VM whose data is saved: it was set up meanwhile.`, this.paths.data, true);
           }

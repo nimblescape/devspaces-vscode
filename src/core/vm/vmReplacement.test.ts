@@ -167,6 +167,7 @@ class FakeVm implements VmPlatform {
     this.calls.push('setUp');
     if (this.failSetUp === 'before') throw new Error('the setup failed');
     this.present = true;
+    this.broken = false;
     this.release = this.newRelease;
     this.target = false;
     this.source = undefined;
@@ -890,6 +891,43 @@ describe('VmReplacement.run', () => {
     expect(vm.calls).toEqual(['release', 'remove', 'setUp', 'mark', 'restore']);
     expect(steps).toEqual(['remove', 'create', 'restore']);
     expect(vm.data.equals(before)).toBe(true);
+  });
+
+  it('removes a new VM that does not answer after its setup was cut, and sets it up again', async () => {
+    const before = vm.data;
+    vm.failSetUp = 'after';
+    await replacement()
+      .run(progress)
+      .catch(() => undefined);
+    expect(readState()).toMatchObject({ creating: true });
+    // As a VM whose `limactl create` was killed: it exists, but it does not start.
+    vm.broken = true;
+    vm.failSetUp = false;
+    vm.calls = [];
+    expect(await replacement().run(progress)).toEqual({ kind: 'replaced', from: 13, to: 14 });
+    expect(vm.calls).toEqual(['remove', 'setUp', 'mark', 'restore']);
+    expect(vm.data.equals(before)).toBe(true);
+  });
+
+  it('starts Docker in the old VM again when the state of the save cannot be written', async () => {
+    const paths = vmReplacementPaths(root);
+    const rename = fs.promises.rename.bind(fs.promises);
+    let writes = 0;
+    const spy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      // The first write (the phase `save`) works, the write of the phase `saved` fails.
+      if (to === paths.state && ++writes > 1) throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' });
+      return rename(from, to);
+    });
+    try {
+      const error = await replacement().run(progress).catch((caught: unknown) => caught);
+      expect(error).toMatchObject({ saved: false });
+      expect(vm.calls).toEqual(['check 14', 'download', 'save', 'start']);
+      expect(vm.dockerRunning).toBe(true);
+      expect(vm.present).toBe(true);
+      expect(fs.existsSync(paths.data)).toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('keeps an unmarked VM of the new release that holds devspaces, also after a setup that did not end', async () => {
