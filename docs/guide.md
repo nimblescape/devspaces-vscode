@@ -454,6 +454,7 @@ The VM of Devspaces runs Debian, on every platform. Its packages upgrade themsel
 - **What you see**: a progress notification with each step: the download of the image of the new VM, the save of the data of the old VM, the removal of the old VM, the setup of the new VM, and the move of the data into it. It cannot be cancelled. It can take some minutes, more with many or large images. Meanwhile, a Start, a Rebuild, **Update All Images Now**, **Start the VM** and **Stop the VM…** wait, and a message says so. At the end, a message says which release of Debian the VM runs now.
 - **How your data stays safe**: Devspaces saves the Docker data of the VM into one file in `~/.nimblescape/devspaces/replacement` (on Windows `%LOCALAPPDATA%\nimblescape\devspaces\replacement`) and checks it with its SHA-256 before it removes the old VM. In the new VM, it checks the SHA-256 again and checks that Docker lists the same volumes and devspace containers as in the old VM. Only then does the file go. When something fails before the removal of the old VM, the old VM stays with all your devspaces, and a warning says so. When something fails after it, the file stays, and Devspaces tries again after 10 minutes, at most 3 times; then the error message has **Try Again**. **Show Details** opens the log with the reason.
 - **Remove the VM** while the file waits for the new VM deletes the file too, because the question of the removal says that every devspace of the VM goes.
+- **A VM that you set up meanwhile** (for example with an earlier version of Devspaces, or by hand) is never removed and never gets the data. The file then stays as `kept-<time>.tar` in the same folder, and a message names it. It holds the devspaces of the old VM; delete it when you do not need them, because it stays also after an uninstall.
 - What is outside of the Docker data of the VM does not move: for example a file that you put into the VM by hand with `wsl -d devspaces` or `limactl shell`.
 
 ### Other Docker tools
@@ -618,7 +619,7 @@ After **Remove Devspaces from This Computer…**, only what its last message nam
   rm -rf "$HOME/.nimblescape/devspaces"
   ```
 
-  On Windows, `wsl --unregister devspaces` in a terminal deletes the distribution; then remove the folder `%LOCALAPPDATA%\nimblescape\devspaces`. The folder also stays while the saved data of a replacement of the VM waits in its folder `replacement` for the new VM (see [A new release of Debian in the VM](#a-new-release-of-debian-in-the-vm)): it holds your devspaces until then.
+  On Windows, `wsl --unregister devspaces` in a terminal deletes the distribution; then remove the folder `%LOCALAPPDATA%\nimblescape\devspaces`. The folder also stays while the saved data of a replacement of the VM waits in its folder `replacement` for the new VM, or is kept there as `kept-<time>.tar` (see [A new release of Debian in the VM](#a-new-release-of-debian-in-the-vm)): it holds your devspaces.
 - **The scheduled task**, only when VS Code does not start again after the uninstall (for example when you remove VS Code too), or when the uninstall step did not end within the 5 seconds. Remove it by hand. On macOS:
 
   ```sh

@@ -806,4 +806,13 @@ describe('the setup and the removal of the distribution during the replacement o
     expect(await commands({ replacement: pending }).removeForComputer()).toBeUndefined();
     expect(pending.discard).toHaveBeenCalledTimes(2);
   });
+
+  it('keeps the saved data when the question of Remove Devspaces from This Computer named only the files of a setup', async () => {
+    // The old distribution is gone while the saved data waits for the new one.
+    registered('none');
+    const pending = guard('pending');
+    expect(await commands({ replacement: pending }).removeForComputer(true)).toBeUndefined();
+    expect(setup.removeLeftovers).toHaveBeenCalled();
+    expect(pending.discard).not.toHaveBeenCalled();
+  });
 });

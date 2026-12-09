@@ -255,7 +255,8 @@ export class LimaSetupCommands {
     try {
       if (!onlyLeftovers) this.deps.beforeRemove?.();
       if ((await setup.remove(onlyLeftovers)) === 'setUp') return ControllerTexts.computerVmSetUpMeanwhile;
-      await this.deps.replacement?.discard();
+      // The question named only the files of a setup, not the saved data of a replacement: it stays (and so does the folder).
+      if (!onlyLeftovers) await this.deps.replacement?.discard();
       await (this.deps.forgetHost?.(LIMA_HOST) ?? Promise.resolve(false)).catch((error: unknown) => {
         // The VM is gone; the list of Devspaces in the storage of VS Code goes with the extension.
         logger.warn(`${LIMA_HOST} could not be removed from the list of Devspaces: ${errorMessage(error)}`);

@@ -50,7 +50,17 @@ class FakeVm implements VmPlatform {
   /** Changes the answer of `restore`. */
   restore: 'ok' | 'exit' | 'badFingerprint' = 'ok';
   failRemove: 'no' | 'stays' | 'gone' = 'no';
-  failSetUp = false;
+  /** `before`: no VM was created; `after`: the VM exists, but its Docker did not answer. */
+  failSetUp: false | 'before' | 'after' = false;
+  /** The script cannot be written into the new VM. */
+  failTeeInNewVm = false;
+  teeFails = false;
+  /** The token of the last save in the VM (`source` of `release`). */
+  source: string | undefined;
+  /** Whether the Docker data holds a devspace or a named volume (`empty=0`). */
+  holdsDevspaces = true;
+  /** Lines "still working" before the archive of `save`, one every 30 ms. */
+  saveBeats = 0;
   failDownload: 'no' | 'error' | 'abort' = 'no';
   newRelease = 14;
 
@@ -66,21 +76,24 @@ class FakeVm implements VmPlatform {
     const ok = (stdout = ''): RunResult => ({ exitCode: 0, stdout, stderr: '', timedOut: false });
     if (!this.present) return { exitCode: 1, stdout: '', stderr: 'no VM', timedOut: false };
     if (command[0] === 'tee') {
+      if (this.teeFails) return { exitCode: 1, stdout: '', stderr: 'tee: /run/devspaces-move: read-only file system', timedOut: false };
       this.script = options.input;
       return ok(options.input);
     }
     expect(command.slice(0, 2)).toEqual(['sh', VM_MOVE_SCRIPT_PATH]);
     const [mode, argument] = command.slice(2);
     this.calls.push(mode === 'check' ? `check ${argument}` : mode);
+    const line = `release=${this.release} target=${this.target ? 1 : 0} source=${this.source ?? '-'} empty=${this.holdsDevspaces ? 0 : 1}`;
     switch (mode) {
       case 'check':
-        return ok(Number(argument) > this.release ? `release=${this.release} target=${this.target ? 1 : 0} devspaces=${this.devspaces} bytes=${this.data.length}\n` : `release=${this.release} target=${this.target ? 1 : 0}\n`);
+        return ok(Number(argument) > this.release ? `${line} devspaces=${this.devspaces} bytes=${this.data.length}\n` : `${line}\n`);
       case 'release':
-        return ok(`release=${this.release} target=${this.target ? 1 : 0}\n`);
+        return ok(`${line}\n`);
       case 'mark':
         this.target = true;
         return ok();
       case 'start':
+        this.source = undefined;
         this.dockerRunning = true;
         return ok();
       default:
@@ -92,7 +105,10 @@ class FakeVm implements VmPlatform {
     expect(command.slice(0, 2)).toEqual(['sh', VM_MOVE_SCRIPT_PATH]);
     const [mode, ...args] = command.slice(2);
     this.calls.push(mode);
-    if (mode === 'save') return this.saveProcess();
+    if (mode === 'save') {
+      expect(args[0]).toMatch(/^[0-9a-f]{32}$/);
+      return this.saveProcess(args[0] ?? '');
+    }
     if (mode === 'restore') return this.restoreProcess(args[0], args[1]);
     throw new Error(`unexpected mode ${mode}`);
   }
@@ -119,14 +135,18 @@ class FakeVm implements VmPlatform {
 
   async setUp(): Promise<void> {
     this.calls.push('setUp');
-    if (this.failSetUp) throw new Error('the setup failed');
+    if (this.failSetUp === 'before') throw new Error('the setup failed');
     this.present = true;
     this.release = this.newRelease;
     this.target = false;
+    this.source = undefined;
+    this.holdsDevspaces = false;
+    this.teeFails = this.failTeeInNewVm;
     this.data = Buffer.from('the empty Docker data of a new VM');
+    if (this.failSetUp === 'after') throw new Error('Docker Engine in the new VM does not answer');
   }
 
-  private saveProcess(): StartedByteProcess {
+  private saveProcess(token: string): StartedByteProcess {
     const data = this.data;
     const chunks = this.save === 'stall' ? [] : [data.subarray(0, 1000), data.subarray(1000, 20_000), data.subarray(20_000)];
     const result =
@@ -135,8 +155,12 @@ class FakeVm implements VmPlatform {
         : this.save === 'exit'
           ? { stderr: 'tar: write error\ndevspaces-move failed\n', exitCode: 1 }
           : { stderr: `devspaces-move saved ${this.save === 'badDigest' ? '0'.repeat(64) : sha256(data)} ${FINGERPRINT} 3 2\n`, exitCode: 0 };
-    if (this.save === 'ok' || this.save === 'badDigest') this.dockerRunning = false;
-    return fakeProcess({ chunks: this.save === 'busy' ? [] : chunks, ...result, hang: this.save === 'stall' });
+    if (this.save === 'ok' || this.save === 'badDigest') {
+      this.dockerRunning = false;
+      // The trap of a failed save removes the token; a save that ended keeps it in the old VM.
+      this.source = token;
+    }
+    return fakeProcess({ chunks: this.save === 'busy' ? [] : chunks, ...result, hang: this.save === 'stall', beats: this.saveBeats });
   }
 
   private restoreProcess(expected: string | undefined, fingerprint: string | undefined): StartedByteProcess {
@@ -150,6 +174,7 @@ class FakeVm implements VmPlatform {
         if (this.restore === 'exit' || sha256(data) !== expected) return { stderr: 'tar: unexpected end\ndevspaces-move failed\n', exitCode: 1 };
         this.data = data;
         this.dockerRunning = true;
+        this.holdsDevspaces = true;
         if (this.restore === 'badFingerprint') return { stderr: 'Docker lists other volumes\ndevspaces-move failed\n', exitCode: 1 };
         this.target = false;
         return { stderr: `devspaces-move restored ${expected} ${fingerprint} 3 2\n`, exitCode: 0 };
@@ -167,6 +192,8 @@ function fakeProcess(how: {
   stderr?: string;
   exitCode?: number;
   hang?: boolean;
+  /** Lines "still working" on the error output before the standard output, one every 30 ms. */
+  beats?: number;
   onInput?: (chunk: Buffer) => void;
   atEnd?: () => { stderr: string; exitCode: number };
 }): StartedByteProcess {
@@ -182,6 +209,10 @@ function fakeProcess(how: {
   });
   const run = async (): Promise<void> => {
     await tick();
+    for (let beat = 0; beat < (how.beats ?? 0); beat++) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 30));
+      onStderr?.('still working\n');
+    }
     for (const chunk of how.chunks) {
       while (paused) await new Promise<void>((resolve) => (resume = resolve));
       onStdout?.(chunk);
@@ -277,6 +308,8 @@ describe('the answers of the script', () => {
 
   it('reads the check, with and without the Docker part', () => {
     expect(parseVmCheck('release=13 target=0\n')).toEqual({ release: 13, target: false });
+    expect(parseVmCheck(`release=13 target=0 source=${'ab'.repeat(16)} empty=1\n`)).toEqual({ release: 13, target: false, source: 'ab'.repeat(16), empty: true });
+    expect(parseVmCheck('release=14 target=1 source=- empty=0\n')).toEqual({ release: 14, target: true, empty: false });
     expect(parseVmCheck('noise\nrelease=12 target=1 devspaces=2 bytes=12345\n')).toEqual({ release: 12, target: true, devspaces: 2, bytes: 12345 });
     expect(parseVmCheck('')).toBeUndefined();
     expect(parseVmCheck('release=x target=0')).toBeUndefined();
@@ -383,6 +416,11 @@ describe('VmReplacement.run', () => {
     expect(vm.present).toBe(true);
   });
 
+  it('does not stop a save that waits with lines "still working" (the lock of the package upgrade, Docker)', async () => {
+    vm.saveBeats = 5;
+    expect(await replacement({ stalledAfterMs: 80 }).run(progress)).toEqual({ kind: 'replaced', from: 13, to: 14 });
+  });
+
   it('keeps the old VM when the download fails, and gives the abort of the window as an AbortError', async () => {
     vm.failDownload = 'error';
     const error = await replacement().run(progress).catch((caught: unknown) => caught);
@@ -438,8 +476,15 @@ describe('VmReplacement.run', () => {
     expect(readState()).toMatchObject({ phase: 'saved', failures: 1 });
   });
 
+  it('counts a script that cannot be written into the new VM as a failed try, not as a kept old VM', async () => {
+    vm.failTeeInNewVm = true;
+    const error = await replacement().run(progress).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ saved: true, notTarget: false });
+    expect(readState()).toMatchObject({ phase: 'saved', failures: 1 });
+  });
+
   it('sets up the new VM at the next try when its setup failed after the removal', async () => {
-    vm.failSetUp = true;
+    vm.failSetUp = 'before';
     const error = await replacement().run(progress).catch((caught: unknown) => caught);
     expect(error).toMatchObject({ saved: true });
     expect(vm.present).toBe(false);
@@ -449,16 +494,65 @@ describe('VmReplacement.run', () => {
     expect(vm.calls).toEqual(['setUp', 'mark', 'restore']);
   });
 
+  it('removes a new VM whose setup did not end before its mark, and sets it up again at the next try', async () => {
+    const before = vm.data;
+    vm.failSetUp = 'after';
+    const error = await replacement().run(progress).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ saved: true, notTarget: false });
+    expect(readState()).toMatchObject({ phase: 'saved', creating: true, failures: 1 });
+    expect(vm.present).toBe(true);
+    expect(vm.target).toBe(false);
+    vm.failSetUp = false;
+    vm.calls = [];
+    steps = [];
+    expect(await replacement().run(progress)).toEqual({ kind: 'replaced', from: 13, to: 14 });
+    expect(vm.calls).toEqual(['release', 'remove', 'setUp', 'mark', 'restore']);
+    expect(steps).toEqual(['remove', 'create', 'restore']);
+    expect(vm.data.equals(before)).toBe(true);
+  });
+
+  it('keeps an unmarked VM of the new release that holds devspaces, also after a setup that did not end', async () => {
+    vm.failSetUp = 'after';
+    await replacement()
+      .run(progress)
+      .catch(() => undefined);
+    // Devspaces of the user in that VM: it is not the empty new VM of the replacement.
+    vm.holdsDevspaces = true;
+    vm.calls = [];
+    const error = await replacement().run(progress).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ saved: true, notTarget: true });
+    expect(vm.calls).toEqual(['release']);
+    expect(vm.present).toBe(true);
+  });
+
   it('removes the old VM at the next try when a window ended after the save', async () => {
     const before = vm.data;
     // As after a save whose window ended before the removal.
     const paths = vmReplacementPaths(root);
     fs.mkdirSync(paths.folder, { recursive: true });
     fs.writeFileSync(paths.data, before);
-    fs.writeFileSync(paths.state, JSON.stringify({ phase: 'saved', from: 13, to: 14, version: '14.20270601.0000', startedAt: 1, bytes: before.length, sha256: sha256(before), fingerprint: FINGERPRINT, volumes: 3, containers: 2 }));
+    const token = 'cd'.repeat(16);
+    fs.writeFileSync(paths.state, JSON.stringify({ phase: 'saved', from: 13, to: 14, version: '14.20270601.0000', startedAt: 1, token, bytes: before.length, sha256: sha256(before), fingerprint: FINGERPRINT, volumes: 3, containers: 2 }));
+    vm.source = token;
     expect(await replacement().run(progress)).toEqual({ kind: 'replaced', from: 13, to: 14 });
     expect(vm.calls).toEqual(['release', 'remove', 'setUp', 'mark', 'restore']);
     expect(vm.data.equals(before)).toBe(true);
+  });
+
+  it('does not remove a VM of an older release that is not the old VM of the save, and keeps the data in a file', async () => {
+    const paths = vmReplacementPaths(root);
+    fs.mkdirSync(paths.folder, { recursive: true });
+    fs.writeFileSync(paths.data, 'saved');
+    fs.writeFileSync(paths.state, JSON.stringify({ phase: 'saved', from: 13, to: 14, version: 'v', startedAt: 1, token: 'cd'.repeat(16), bytes: 5, sha256: sha256(Buffer.from('saved')), fingerprint: FINGERPRINT }));
+    // A VM that an earlier version of Devspaces set up meanwhile: no token of this save.
+    vm.release = 12;
+    const error = await replacement().run(progress).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ saved: true, notTarget: true });
+    expect(vm.calls).toEqual(['release']);
+    expect(vm.present).toBe(true);
+    const [kept] = fs.readdirSync(paths.folder).filter((name) => name.startsWith('kept-'));
+    expect((error as VmReplacementError).file).toBe(path.join(paths.folder, kept ?? ''));
+    expect(await replacement().status()).toBe('none');
   });
 
   it('does not put the saved data into a VM of the new release that the replacement did not set up', async () => {
@@ -467,10 +561,23 @@ describe('VmReplacement.run', () => {
     fs.writeFileSync(paths.data, 'saved');
     fs.writeFileSync(paths.state, JSON.stringify({ phase: 'saved', from: 13, to: 14, version: 'v', startedAt: 1, bytes: 5, sha256: sha256(Buffer.from('saved')), fingerprint: FINGERPRINT }));
     vm.release = 14;
-    const error = await replacement().run(progress).catch((caught: unknown) => caught);
+    const replacing = replacement();
+    const error = await replacing.run(progress).catch((caught: unknown) => caught);
     expect(error).toMatchObject({ saved: true, notTarget: true });
     expect(vm.calls).toEqual(['release']);
-    expect(fs.existsSync(paths.data)).toBe(true);
+    // The data moves to a kept file of its own, and the replacement ends, so that the flows use the VM again.
+    const kept = fs.readdirSync(paths.folder).filter((name) => name.startsWith('kept-'));
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toMatch(/^kept-[0-9TZ-]+\.tar$/);
+    expect(fs.readFileSync(path.join(paths.folder, kept[0] ?? ''), 'utf8')).toBe('saved');
+    expect((error as VmReplacementError).file).toBe(path.join(paths.folder, kept[0] ?? ''));
+    expect(fs.existsSync(paths.data)).toBe(false);
+    expect(readState()).toBeUndefined();
+    expect(await replacing.status()).toBe('none');
+    expect(await replacementKeepsFolder(root)).toContain('kept');
+    // A removal of the VM does not remove the kept data of the earlier VM.
+    await replacing.discard();
+    expect(fs.readdirSync(paths.folder)).toEqual(kept);
   });
 
   it('drops a save that a window left unfinished, and then checks the VM as usual', async () => {
@@ -480,6 +587,8 @@ describe('VmReplacement.run', () => {
     fs.writeFileSync(paths.state, JSON.stringify({ phase: 'save', from: 13, to: 14, version: 'v', startedAt: 1 }));
     expect(await replacement().status()).toBe('none');
     expect(await replacement().run(progress)).toEqual({ kind: 'replaced', from: 13, to: 14 });
+    // Docker in the old VM starts again first: the save may have ended there before the window wrote its state.
+    expect(vm.calls.slice(0, 2)).toEqual(['start', 'check 14']);
   });
 
   it('is busy while another window holds the lock', async () => {
@@ -487,10 +596,15 @@ describe('VmReplacement.run', () => {
     fs.mkdirSync(paths.lock, { recursive: true });
     fs.writeFileSync(path.join(paths.lock, 'owner'), 'another window');
     const replacing = replacement();
-    expect(await replacing.status()).toBe('running');
+    // The check and the download of another window change nothing, so the flows of the user do not wait for them.
+    expect(await replacing.status()).toBe('none');
     expect(await replacementKeepsFolder(root)).toContain('replaces the VM');
     expect(await replacing.run(progress)).toEqual({ kind: 'busy' });
     expect(vm.calls).toEqual([]);
+    // From the save on, they wait.
+    fs.mkdirSync(paths.folder, { recursive: true });
+    fs.writeFileSync(paths.state, JSON.stringify({ phase: 'save', from: 13, to: 14, version: 'v', startedAt: 1 }));
+    expect(await replacing.status()).toBe('running');
   });
 });
 

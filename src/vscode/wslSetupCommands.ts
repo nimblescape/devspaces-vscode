@@ -461,7 +461,8 @@ export class WslSetupCommands {
       });
       if (done === undefined) return WslSetupTexts.busyElsewhere;
       if (done.value === 'gone') {
-        await this.deps.replacement?.discard();
+        // The question named only the files of a setup, not the saved data of a replacement: it stays (and so does the folder).
+        if (!onlyLeftovers) await this.deps.replacement?.discard();
         this.deps.distributionGone?.();
       }
       if (done.value === 'foreign') logger.info(`The WSL distribution ${WSL_DISTRIBUTION} was not set up by Devspaces; it is not removed.`);
@@ -599,10 +600,6 @@ export class WslSetupCommands {
     return undefined;
   }
 
-  /**
-   * False (with a message) while a setup or a removal runs in this window; else marks one as running. The work itself
-   * runs with WslSetup.locked, for all windows.
-   */
   /** Whether the replacement of the VM stops the flow (replacementBlock), after its message. Never throws. */
   private async replacementBlocks(flow: 'use' | 'removal'): Promise<boolean> {
     const blocked = await replacementBlock(this.deps.replacement, flow);
@@ -610,6 +607,10 @@ export class WslSetupCommands {
     return blocked !== undefined;
   }
 
+  /**
+   * False (with a message) while a setup or a removal runs in this window; else marks one as running. The work itself
+   * runs with WslSetup.locked, for all windows.
+   */
   private start(): boolean {
     if (this.running) {
       this.inform(WslSetupTexts.busy);

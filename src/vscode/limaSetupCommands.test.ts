@@ -352,4 +352,11 @@ describe('the setup and the removal of the VM during its replacement (R-VM-007)'
     expect(await commands({ replacement: pending }).removeForComputer()).toBeUndefined();
     expect(pending.discard).toHaveBeenCalledTimes(2);
   });
+
+  it('keeps the saved data when the question of Remove Devspaces from This Computer named only the files of a setup', async () => {
+    const pending = guard('pending');
+    expect(await commands({ replacement: pending }).removeForComputer(true)).toBeUndefined();
+    expect(setup.remove).toHaveBeenCalledWith(true);
+    expect(pending.discard).not.toHaveBeenCalled();
+  });
 });
