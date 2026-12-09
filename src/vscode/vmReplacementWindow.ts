@@ -34,7 +34,10 @@ export const VM_REPLACEMENT_TICK_MS = 10 * 60_000;
 export const VM_REPLACEMENT_FIRST_TICK_MS = 5 * 60_000;
 /** The first check of a window after its start while a replacement waits with saved data. */
 export const VM_REPLACEMENT_PENDING_TICK_MS = 30_000;
-/** The time between two runs of a window for a file of the state that cannot be read or is damaged (each shows its error). */
+/**
+ * The time between two runs of a window for a file of the state that cannot be read or is damaged (each shows its error),
+ * and between two messages that the replacement waits for Try Again.
+ */
 export const VM_REPLACEMENT_UNREADABLE_RETRY_MS = 60 * 60_000;
 /** After an answer that the VM does not exist, the time until a window asks again (on Windows each answer runs wsl.exe). */
 export const VM_REPLACEMENT_NO_VM_MS = 6 * 60 * 60_000;
@@ -92,7 +95,7 @@ export const VmReplacementTexts = {
   blocked: (status: Exclude<VmReplacementStatus, 'none'>) =>
     status === 'running'
       ? 'Devspaces is replacing its VM with a new VM now. Try again when that has ended.'
-      : `The replacement of the VM of Devspaces has not ended: the new VM does not have the data of your devspaces yet. Devspaces tries again by itself, at most ${MAX_AUTOMATIC_TRIES} times, and then with Try Again of its error message; the log shows the details.`,
+      : `The replacement of the VM of Devspaces has not ended: the new VM does not have the data of your devspaces yet. Devspaces tries again by itself, at most ${MAX_AUTOMATIC_TRIES} times, and then with Try Again of its error message, which comes again every hour; the log shows the details.`,
 } as const;
 
 /**
@@ -135,8 +138,8 @@ export class VmReplacementWindow {
   private disposed = false;
   /** Aborts the download of the image when the window ends. */
   private readonly abort = new AbortController();
-  /** The message that the replacement does not go on by itself was shown in this window. */
-  private stopShown = false;
+  /** When the message that the replacement does not go on by itself was shown last in this window (then each hour). */
+  private stopShownAt: number | undefined;
   /** The failed runs of this window with saved data that waits (shown with their message), until the data is gone. */
   private failedRuns = 0;
   /** The last run waited for the Monitor: the next check tries again, without a new time of the schedule. */
@@ -172,8 +175,10 @@ export class VmReplacementWindow {
       if (pending !== undefined) {
         // Also the failed runs of this window: when the state cannot be written, its count of failures stays.
         if ((pending.failures ?? 0) < MAX_AUTOMATIC_TRIES && this.failedRuns < MAX_AUTOMATIC_TRIES) return await this.run('pending');
-        if (!this.stopShown) {
-          this.stopShown = true;
+        // Again each hour: its Try Again is the way on for the flows that wait (blocked).
+        const at = this.now();
+        if (this.stopShownAt === undefined || at < this.stopShownAt || at - this.stopShownAt >= VM_REPLACEMENT_UNREADABLE_RETRY_MS) {
+          this.stopShownAt = at;
           const error =
             (pending.keepFailures ?? 0) >= MAX_AUTOMATIC_TRIES
               ? new NotKeptError('A VM that Devspaces did not set up for the replacement has its name, and the saved data could not be moved to a file of its own.', replacement.paths.data)
@@ -182,7 +187,7 @@ export class VmReplacementWindow {
         }
         return;
       }
-      this.stopShown = false;
+      this.stopShownAt = undefined;
       this.failedRuns = 0;
       // A file of the state that cannot be read or is damaged, next to the saved data: one run in this window each hour,
       // which keeps the data of a damaged state, or shows the error of an unreadable one with Try Again.
@@ -278,7 +283,7 @@ export class VmReplacementWindow {
   private async showOutcome(outcome: VmReplacementOutcome, reason: RunReason): Promise<void> {
     switch (outcome.kind) {
       case 'replaced':
-        this.stopShown = false;
+        this.stopShownAt = undefined;
         this.failedRuns = 0;
         await this.deps.afterReplaced();
         this.show('info', VmReplacementTexts.replaced(outcome.from, outcome.to), []);

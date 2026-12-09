@@ -529,8 +529,14 @@ describe('VmReplacement.run', () => {
     const error = await replacement().run(progress).catch((caught: unknown) => caught);
     expect(error).toMatchObject({ saved: true, notTarget: false });
     expect(vm.calls).not.toContain('start');
-    expect(readState()).toMatchObject({ phase: 'saved', failures: 1 });
+    expect(readState()).toMatchObject({ phase: 'saved', failures: 1, removing: true });
     expect(fs.readFileSync(vmReplacementPaths(root).data).equals(before)).toBe(true);
+    // The next try removes the broken old VM, which does not answer any more, and goes on.
+    vm.failRemove = 'no';
+    vm.calls = [];
+    expect(await replacement().run(progress)).toEqual({ kind: 'replaced', from: 13, to: 14 });
+    expect(vm.calls).toEqual(['remove', 'setUp', 'mark', 'restore']);
+    expect(vm.data.equals(before)).toBe(true);
   });
 
   it('waits for the Monitor, also when it starts before the save, and removes nothing of the old VM', async () => {

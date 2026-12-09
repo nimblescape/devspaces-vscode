@@ -191,12 +191,18 @@ describe('VmReplacementWindow.tick', () => {
 
     pending = { ...pending, failures: 3 };
     replacement.run.mockClear();
-    const shown = replacementWindow();
+    let clock = NOW;
+    const shown = replacementWindow(() => clock);
     await shown.tick();
+    clock += VM_REPLACEMENT_TICK_MS;
     await shown.tick();
     expect(replacement.run).not.toHaveBeenCalled();
     expect(window.showErrorMessage).toHaveBeenCalledTimes(1);
     expect(window.showErrorMessage).toHaveBeenCalledWith(VmReplacementTexts.notFinished(DATA, false), Actions.tryAgain, Actions.showDetails);
+    // Again after an hour: its Try Again is the way on for the flows that wait.
+    clock = NOW + VM_REPLACEMENT_UNREADABLE_RETRY_MS;
+    await shown.tick();
+    expect(window.showErrorMessage).toHaveBeenCalledTimes(2);
   });
 
   it('stops its automatic tries after its own failed runs, also when the count of failures cannot be written', async () => {

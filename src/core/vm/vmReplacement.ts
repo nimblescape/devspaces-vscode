@@ -502,6 +502,8 @@ export interface ReplacementState {
   creating?: boolean;
   /** The tries that found something unclear with the name of the VM (VmPlatform.occupied). */
   unclear?: number;
+  /** The removal of the old VM (with the token of the save) started: a VM that does not answer then is that old VM. */
+  removing?: boolean;
   /** The tries that could not move the saved data to its kept name (keep). */
   keepFailures?: number;
   bytes?: number;
@@ -990,10 +992,11 @@ export class VmReplacement implements VmReplacementGuard {
     try {
       if (await platform.exists()) {
         const vm = await this.release().catch(async (error: unknown) => {
-          // A new VM whose setup was cut (its window ended) may not start at all. It holds nothing that the file does not
-          // hold (the flows of the user wait), so it goes and is set up again; any other VM that does not answer stays.
-          if (state.creating !== true) throw error;
-          logger.warn(`${name} does not answer (${errorMessage(error)}). It is the new VM of the replacement, whose setup did not end; Devspaces removes it and sets it up again.`);
+          // A new VM whose setup was cut (its window ended), or the old VM whose removal broke it halfway, may not start at
+          // all. It holds nothing that the file does not hold (the flows of the user wait), so it goes, and the new VM is
+          // set up; any other VM that does not answer stays.
+          if (state.creating !== true && state.removing !== true) throw error;
+          logger.warn(`${name} does not answer (${errorMessage(error)}). It is the ${state.creating === true ? 'new VM of the replacement, whose setup did not end' : 'old VM, whose removal did not end'}; Devspaces removes it.`);
           await this.ensureHeld();
           report({ kind: 'remove' });
           await this.removeUnfinished();
@@ -1007,6 +1010,9 @@ export class VmReplacement implements VmReplacementGuard {
           }
           await this.ensureHeld();
           report({ kind: 'remove' });
+          // From now on, this VM is the old VM also when its removal breaks it so that it does not answer any more.
+          state = { ...state, removing: true };
+          await this.writeState(state);
           await this.removeOld(state);
         } else if (state.sha256 !== undefined && vm.restored === state.sha256) {
           // The restore ended in the VM, but its window did not see the end (it closed, or the transport broke).
