@@ -1,0 +1,160 @@
+# SPDX-License-Identifier: MIT
+# © 2026 Hannes Stauss (scalarion@nimblescape.com)
+# Licensed under the MIT License. See LICENSE in the repository root for details.
+
+# Tests scripts/purge-devspaces-windows.ps1, the script for the tests of a new
+# setup of Devspaces on Windows, on a Windows runner of GitHub: on each pull
+# request that changes the script or this workflow, and on a manual start. The
+# runner has no WSL distribution, so the test covers part 1 without the
+# distribution: it creates the other leftovers of Devspaces (the scheduled
+# task, the start entry of older versions, the Docker context with the
+# description of Devspaces as the current context in a config.json with a
+# byte order mark, the folder in LOCALAPPDATA, the storage of the extension in
+# VS Code) next to things that must stay, runs the script with -Force
+# -KeepWsl, and checks what is gone and what stays. First it checks that the
+# script removes nothing while VS Code runs (a program named Code.exe), and
+# last that a second run finds nothing.
+# Part 2 (the removal of WSL) is not tested here: it would change the runner.
+# The job runs once from Windows PowerShell and once from PowerShell 7, which
+# runs the script again in Windows PowerShell.
+
+name: Purge script
+
+on:
+  pull_request:
+    paths:
+      - scripts/purge-devspaces-windows.ps1
+      - .github/workflows/purge-script.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: purge script (${{ matrix.shell }})
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Create the leftovers of Devspaces and the things that stay
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          schtasks.exe /Create /TN "nimblescape Devspaces WSL $sid" /TR "cmd.exe /c exit 0" /SC ONCE /ST 23:59 /F
+          if ($LASTEXITCODE -ne 0) { throw 'schtasks /Create failed' }
+          schtasks.exe /Create /TN "test other task" /TR "cmd.exe /c exit 0" /SC ONCE /ST 23:59 /F
+          if ($LASTEXITCODE -ne 0) { throw 'schtasks /Create failed' }
+          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          if (-not (Test-Path $run)) { New-Item -Path $run -Force | Out-Null }
+          New-ItemProperty -Path $run -Name 'nimblescape Devspaces WSL devspaces' -Value 'wslg.exe -d devspaces' -Force | Out-Null
+          New-ItemProperty -Path $run -Name 'test other entry' -Value 'cmd.exe /c exit 0' -Force | Out-Null
+          $root = Join-Path $env:LOCALAPPDATA 'nimblescape'
+          New-Item -ItemType Directory -Force -Path "$root\devspaces\wsl\download", "$root\devspaces\task", "$root\other" | Out-Null
+          Set-Content -Path "$root\devspaces\wsl\download\devspaces-vm-amd64.wsl" -Value 'x'
+          Set-Content -Path "$root\devspaces\task\task.xml" -Value 'x'
+          Set-Content -Path "$root\other\keep.txt" -Value 'x'
+          $docker = Join-Path $env:USERPROFILE '.docker'
+          function Get-ContextHash([string]$Name) {
+            $sha = [System.Security.Cryptography.SHA256]::Create()
+            -join ($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Name)) | ForEach-Object { $_.ToString('x2') })
+          }
+          foreach ($context in @(@{ Name = 'devspaces'; Description = 'The VM of nimblescape Devspaces (setting devspaces.createDockerContext)' }, @{ Name = 'other'; Description = 'not of Devspaces' })) {
+            $hash = Get-ContextHash $context.Name
+            New-Item -ItemType Directory -Force -Path "$docker\contexts\meta\$hash", "$docker\contexts\tls\$hash" | Out-Null
+            $meta = @{ Name = $context.Name; Metadata = @{ Description = $context.Description }; Endpoints = @{ docker = @{ Host = 'npipe:////./pipe/test'; SkipTLSVerify = $false } } } | ConvertTo-Json -Depth 8
+            [System.IO.File]::WriteAllText("$docker\contexts\meta\$hash\meta.json", $meta, (New-Object System.Text.UTF8Encoding $false))
+            Set-Content -Path "$docker\contexts\tls\$hash\ca.pem" -Value 'x'
+          }
+          # The form of the Docker CLI (tabs), with a list of one value, which must stay a list.
+          $configText = "{`n`t`"auths`": {},`n`t`"currentContext`": `"devspaces`",`n`t`"testKeep`": `"kept`",`n`t`"testList`": [`n`t`t`"one`"`n`t]`n}"
+          [System.IO.File]::WriteAllText((Join-Path $docker 'config.json'), $configText, (New-Object System.Text.UTF8Encoding $true))
+          foreach ($product in @('Code', 'Code - Insiders')) {
+            $user = Join-Path $env:APPDATA "$product\User"
+            New-Item -ItemType Directory -Force -Path "$user\globalStorage\nimblescape.nimblescape-devspaces-2\docker-cli", "$user\globalStorage\nimblescape.nimblescape-devspaces", "$user\globalStorage\other.extension", "$user\workspaceStorage\0123abcd\nimblescape.nimblescape-devspaces-2", "$user\workspaceStorage\0123abcd\other.extension" | Out-Null
+            Set-Content -Path "$user\globalStorage\nimblescape.nimblescape-devspaces-2\remote-docker.json" -Value '{}'
+            Set-Content -Path "$user\globalStorage\other.extension\keep.json" -Value '{}'
+          }
+
+      - name: Remove nothing while VS Code runs
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $fake = Join-Path $env:RUNNER_TEMP 'Code.exe'
+          Copy-Item (Join-Path $env:SystemRoot 'System32\ping.exe') $fake
+          $code = Start-Process -FilePath $fake -ArgumentList '-n 120 127.0.0.1' -WindowStyle Hidden -PassThru
+          try {
+            & $env:ComSpec /c "${{ matrix.shell }} -NoProfile -ExecutionPolicy Bypass -File scripts\purge-devspaces-windows.ps1 -Force -KeepWsl"
+            if ($LASTEXITCODE -ne 2) { throw "Exit code $LASTEXITCODE while VS Code runs, not 2" }
+            if (-not (Test-Path (Join-Path $env:LOCALAPPDATA 'nimblescape\devspaces'))) { throw 'The script removed the folder while VS Code runs' }
+          } finally {
+            Stop-Process -Id $code.Id -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Run the script
+        shell: powershell
+        run: |
+          & $env:ComSpec /c "${{ matrix.shell }} -NoProfile -ExecutionPolicy Bypass -File scripts\purge-devspaces-windows.ps1 -Force -KeepWsl"
+          if ($LASTEXITCODE -ne 0) { throw "The script ended with exit code $LASTEXITCODE" }
+
+      - name: Check what is gone and what stays
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $failures = New-Object System.Collections.Generic.List[string]
+          function Expect([bool]$Condition, [string]$Text) { if (-not $Condition) { $failures.Add($Text) } }
+          $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          $null = & schtasks.exe /Query /TN "nimblescape Devspaces WSL $sid" 2>&1
+          Expect ($LASTEXITCODE -ne 0) 'The scheduled task of Devspaces is still there'
+          $null = & schtasks.exe /Query /TN 'test other task' 2>&1
+          Expect ($LASTEXITCODE -eq 0) 'The other scheduled task is gone'
+          $run = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          Expect ($run.PSObject.Properties.Name -notcontains 'nimblescape Devspaces WSL devspaces') 'The start entry of Devspaces is still there'
+          Expect ($run.PSObject.Properties.Name -contains 'test other entry') 'The other start entry is gone'
+          $root = Join-Path $env:LOCALAPPDATA 'nimblescape'
+          Expect (-not (Test-Path "$root\devspaces")) 'The folder of Devspaces is still there'
+          Expect (Test-Path "$root\other\keep.txt") 'The other folder in nimblescape is gone'
+          $docker = Join-Path $env:USERPROFILE '.docker'
+          function Get-ContextHash([string]$Name) {
+            $sha = [System.Security.Cryptography.SHA256]::Create()
+            -join ($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Name)) | ForEach-Object { $_.ToString('x2') })
+          }
+          $ours = Get-ContextHash 'devspaces'
+          $other = Get-ContextHash 'other'
+          Expect (-not (Test-Path "$docker\contexts\meta\$ours")) 'The Docker context devspaces is still there'
+          Expect (-not (Test-Path "$docker\contexts\tls\$ours")) 'The TLS files of the Docker context devspaces are still there'
+          Expect (Test-Path "$docker\contexts\meta\$other\meta.json") 'The Docker context other is gone'
+          $configBytes = [System.IO.File]::ReadAllBytes((Join-Path $docker 'config.json'))
+          Expect (-not ($configBytes.Length -ge 3 -and $configBytes[0] -eq 0xEF -and $configBytes[1] -eq 0xBB -and $configBytes[2] -eq 0xBF)) 'config.json has a byte order mark'
+          $configText = (New-Object System.Text.UTF8Encoding $false).GetString($configBytes)
+          $config = $configText | ConvertFrom-Json
+          Expect ($config.PSObject.Properties.Name -notcontains 'currentContext') 'config.json still names a current context'
+          Expect ($config.testKeep -eq 'kept') 'config.json lost its other values'
+          $expected = "{`n`t`"auths`": {},`n`t`"testKeep`": `"kept`",`n`t`"testList`": [`n`t`t`"one`"`n`t]`n}"
+          Expect ($configText -ceq $expected) "config.json changed more than the line currentContext: $configText"
+          foreach ($product in @('Code', 'Code - Insiders')) {
+            $user = Join-Path $env:APPDATA "$product\User"
+            Expect (-not (Test-Path "$user\globalStorage\nimblescape.nimblescape-devspaces-2")) "The global storage of Devspaces 2 in $product is still there"
+            Expect (-not (Test-Path "$user\globalStorage\nimblescape.nimblescape-devspaces")) "The global storage of the old ID in $product is still there"
+            Expect (-not (Test-Path "$user\workspaceStorage\0123abcd\nimblescape.nimblescape-devspaces-2")) "The workspace storage of Devspaces 2 in $product is still there"
+            Expect (Test-Path "$user\globalStorage\other.extension\keep.json") "The global storage of another extension in $product is gone"
+            Expect (Test-Path "$user\workspaceStorage\0123abcd\other.extension") "The workspace storage of another extension in $product is gone"
+          }
+          if ($failures.Count -gt 0) {
+            $failures | ForEach-Object { Write-Host "FAILED: $_" }
+            exit 1
+          }
+          Write-Host 'Everything of Devspaces is gone, and everything else stays.'
+
+      - name: A second run finds nothing
+        shell: powershell
+        run: |
+          & $env:ComSpec /c "${{ matrix.shell }} -NoProfile -ExecutionPolicy Bypass -File scripts\purge-devspaces-windows.ps1 -Force -KeepWsl"
+          if ($LASTEXITCODE -ne 0) { throw "The second run ended with exit code $LASTEXITCODE" }
