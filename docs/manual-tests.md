@@ -2,6 +2,8 @@
 
 The runners of GitHub have no WSL 2 on Windows and no nested virtualization on macOS, so CI cannot test the VM of Devspaces there. Each step that changes the VM on Windows or macOS has a list of manual tests here ([`R-VM-009`](requirements.md#r-vm-009)). Run them with a build of the branch (`npm run install-local`), and write the results into the pull request.
 
+To start a test on Windows from a clean computer, run the command line of [Clean Windows computer for a test](../CONTRIBUTING.md#clean-windows-computer-for-a-test) in PowerShell: it downloads [`scripts/purge-devspaces-windows.ps1`](../scripts/purge-devspaces-windows.ps1) and runs it, which removes everything of Devspaces from the computer, and on request WSL too. Users remove Devspaces with **Remove Devspaces from This Computer…**.
+
 ## The WSL distribution from the image of the VM
 
 [`R-ENG-005`](requirements.md#r-eng-005), [`R-VM-002`](requirements.md#r-vm-002), [`R-VM-007`](requirements.md#r-vm-007), `src/core/docker/wslSetup.ts` and `src/vscode/wslSetupCommands.ts`. Before the tests: Windows 10 or 11 (Home too), on x64 and, when one is at hand, on Arm, a Windows user without administrator rights, WSL of the Microsoft Store, and no distribution `devspaces` (`wsl --list`).
