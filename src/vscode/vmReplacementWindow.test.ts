@@ -10,7 +10,7 @@ vi.mock('vscode', async () => (await import('./testing/fakeVscode')).fakeVscode)
 
 import { Actions } from '../core/messages';
 import { silentLogger } from '../core/ports';
-import { VmReplacementError, type ReplacementProgress, type ReplacementState, type VmReplacementOutcome, type VmReplacementStatus } from '../core/vm/vmReplacement';
+import { NotKeptError, VmReplacementError, type ReplacementProgress, type ReplacementState, type VmReplacementOutcome, type VmReplacementStatus } from '../core/vm/vmReplacement';
 import { fakeVscode, resetFakeVscode } from './testing/fakeVscode';
 import {
   replacementBlock,
@@ -164,8 +164,8 @@ describe('VmReplacementWindow.tick', () => {
     clock = NOW + VM_REPLACEMENT_UNREADABLE_RETRY_MS;
     await checking.tick();
     expect(replacement.run).toHaveBeenCalledTimes(2);
-    // Its message only once per window.
-    expect(window.showErrorMessage).toHaveBeenCalledTimes(1);
+    // Its message at each of these runs: it has the only Try Again.
+    expect(window.showErrorMessage).toHaveBeenCalledTimes(2);
     expect(replacement.noteCheck).not.toHaveBeenCalled();
     expect(window.showErrorMessage).toHaveBeenCalledWith(VmReplacementTexts.unreadable(DATA), Actions.tryAgain, Actions.showDetails);
     // Later, saved data that waits for Try Again after the automatic tries still gets its message.
@@ -250,13 +250,13 @@ describe('VmReplacementWindow.tick', () => {
     expect(replacement.run).toHaveBeenCalledTimes(2);
   });
 
-  it('only logs a try that the next check repeats by itself, unless the user asked', async () => {
-    result = { error: new VmReplacementError(true, 'data.tar is held', DATA, false, false, true), visible: true };
+  it('only logs a try that the next check repeats by itself, unless the user asked, and names why the data stays', async () => {
+    result = { error: new NotKeptError('A VM was set up meanwhile. The data could not be moved: EBUSY', DATA, true), visible: true };
     pending = { phase: 'saved', from: 13, to: 14, version: 'v', startedAt: 1, failures: 1 };
     await replacementWindow().tick();
     expect(window.showErrorMessage).not.toHaveBeenCalled();
     await replacementWindow().tryAgain();
-    expect(window.showErrorMessage).toHaveBeenCalledTimes(1);
+    expect(window.showErrorMessage).toHaveBeenCalledWith(VmReplacementTexts.notKept(DATA, 'A VM was set up meanwhile. The data could not be moved: EBUSY'), Actions.tryAgain, Actions.showDetails);
   });
 
   it('names a VM that it did not set up, without Try Again', async () => {

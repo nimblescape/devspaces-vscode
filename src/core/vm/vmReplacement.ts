@@ -592,6 +592,16 @@ export class VmReplacementError extends Error {
   }
 }
 
+/**
+ * The data could not go into the VM (notTarget), and it could not be moved to its kept name either (a virus scanner
+ * holds it): the replacement stays pending, and the next try keeps it.
+ */
+export class NotKeptError extends VmReplacementError {
+  constructor(message: string, file: string, quiet = false) {
+    super(true, message, file, false, false, quiet);
+  }
+}
+
 /** Something unclear has the name of the VM (VmPlatform.occupied): a try that is no failure of the replacement. */
 class UnclearNameError extends VmReplacementError {
   constructor(message: string, file: string) {
@@ -1046,8 +1056,15 @@ export class VmReplacement implements VmReplacementGuard {
         // the MAX_AUTOMATIC_TRIES-th on it counts as a failed try with its message.
         const keepFailures = (state.keepFailures ?? 0) + 1;
         if (keepFailures < MAX_AUTOMATIC_TRIES) {
-          await this.writeState({ ...state, keepFailures }).catch((writeError: unknown) => logger.warn(`The state of the replacement could not be written: ${errorMessage(writeError)}`));
-          throw new VmReplacementError(true, kept.message, this.paths.data, false, false, true);
+          // Quiet only with its count written: else the tries would never end; then it counts as a failed try.
+          const written = await this.writeState({ ...state, keepFailures }).then(
+            () => true,
+            (writeError: unknown) => {
+              logger.warn(`The state of the replacement could not be written: ${errorMessage(writeError)}`);
+              return false;
+            },
+          );
+          if (written) throw new NotKeptError(kept.message, this.paths.data, true);
         }
         state = { ...state, keepFailures };
       }
@@ -1092,7 +1109,7 @@ export class VmReplacement implements VmReplacementGuard {
     } catch (renameError) {
       // Not kept: the state stays, and the replacement is still pending (Try Again, or the next check, keeps it).
       logger.warn(`The saved data in ${this.paths.data} could not be kept as ${kept}: ${errorMessage(renameError)}`);
-      return new VmReplacementError(true, `${error.message} The saved data could not be moved to a file of its own: ${errorMessage(renameError)}`, this.paths.data);
+      return new NotKeptError(`${error.message} The saved data could not be moved to a file of its own: ${errorMessage(renameError)}`, this.paths.data);
     }
     // A state without its data ends at the next run, and the flows do not wait for it (status).
     await retryTransient(() => fs.promises.rm(this.paths.state, { force: true })).catch((rmError: unknown) => logger.warn(`The file ${this.paths.state} could not be removed: ${errorMessage(rmError)}`));

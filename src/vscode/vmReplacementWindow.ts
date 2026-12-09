@@ -16,6 +16,7 @@ import { isAbortError, type Logger } from '../core/ports';
 import { cacheRunDue, DEFAULT_CACHE_UPDATE_SCHEDULE, parseCacheSchedule, type CacheSchedule } from '../core/remoteMonitor/cacheSettings';
 import {
   MAX_AUTOMATIC_TRIES,
+  NotKeptError,
   VmReplacementError,
   type ReplacementProgress,
   type VmReplacement,
@@ -75,6 +76,9 @@ export const VmReplacementTexts = {
   notFinished: (file: string, again: boolean) =>
     `The new VM of Devspaces could not get the data of the old VM. Your devspaces, images and volumes are saved in ${file}. ${again ? 'Devspaces tries again in 10 minutes.' : 'Devspaces does not try again by itself.'}`,
   /** `reason`: the message of the error (for example a VM that was set up while the replacement waited). */
+  /** `reason`: the message of the error (why the data cannot go into the VM, and why it could not be moved). */
+  notKept: (file: string, reason: string) =>
+    `Devspaces cannot put the saved data of the old VM into the VM of Devspaces. ${reason} The data stays in ${file}, and Try Again moves it to a file of its own.`,
   unreadable: (file: string) =>
     `Devspaces cannot read the state of the replacement of its VM now, so it changed nothing. The saved data of your devspaces stays in ${file}. Try Again goes on with it; the log shows why the state cannot be read.`,
   notTarget: (file: string, reason: string) =>
@@ -137,8 +141,6 @@ export class VmReplacementWindow {
   private retrySoon = false;
   /** When the run for a file of the state that cannot be read or is damaged last ran in this window (then once an hour). */
   private unreadableRunAt: number | undefined;
-  /** The message that the state cannot be read was shown in this window. */
-  private unreadableShown = false;
   /** Until this time, the VM counts as missing (VM_REPLACEMENT_NO_VM_MS after the last answer that it does not exist). */
   private noVmUntil = 0;
 
@@ -185,7 +187,6 @@ export class VmReplacementWindow {
         return await this.run('pending');
       }
       this.unreadableRunAt = undefined;
-      this.unreadableShown = false;
       if (!(await replacement.due())) return;
       const now = this.now();
       // A computer without the VM (for example with a remote host only) gets no files of the replacement. A VM that the
@@ -254,11 +255,6 @@ export class VmReplacementWindow {
       // A failure before anything changed is only logged, unless the user asked; so is a try that the next check repeats.
       if (!visible && reason !== 'user' && !(error instanceof VmReplacementError && error.saved)) return;
       if (reason !== 'user' && error instanceof VmReplacementError && error.quiet) return;
-      // The message of a state that cannot be read comes once per window; its runs each hour are only logged.
-      if (reason !== 'user' && error instanceof VmReplacementError && error.unreadable) {
-        if (this.unreadableShown) return;
-        this.unreadableShown = true;
-      }
       if (error instanceof VmReplacementError && error.saved) {
         const pending = await replacement.pending().catch(() => undefined);
         this.showNotFinished(error, (pending?.failures ?? MAX_AUTOMATIC_TRIES) < MAX_AUTOMATIC_TRIES);
@@ -305,7 +301,13 @@ export class VmReplacementWindow {
   /** The error of a replacement whose data waits for the new VM, with Try Again. */
   private showNotFinished(error: VmReplacementError, again: boolean): void {
     const file = error.file ?? '';
-    const text = error.notTarget ? VmReplacementTexts.notTarget(file, error.message) : error.unreadable ? VmReplacementTexts.unreadable(file) : VmReplacementTexts.notFinished(file, again);
+    const text = error.notTarget
+      ? VmReplacementTexts.notTarget(file, error.message)
+      : error.unreadable
+        ? VmReplacementTexts.unreadable(file)
+        : error instanceof NotKeptError
+          ? VmReplacementTexts.notKept(file, error.message)
+          : VmReplacementTexts.notFinished(file, again);
     this.show('error', text, error.notTarget ? [Actions.showDetails] : [Actions.tryAgain, Actions.showDetails]);
   }
 
