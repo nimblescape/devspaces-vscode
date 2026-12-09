@@ -140,13 +140,14 @@ jobs:
             [System.IO.File]::WriteAllText("$docker\contexts\meta\$hash\meta.json", $meta, (New-Object System.Text.UTF8Encoding $false))
             Set-Content -Path "$docker\contexts\tls\$hash\ca.pem" -Value 'x'
           }
-          [System.IO.File]::WriteAllText((Join-Path $docker 'config.json'), $DockerConfig, (New-Object System.Text.UTF8Encoding $true))
           # Volumes on the Docker engine of the runner: one by its label, one by its name, and one that stays.
           if ((Get-Service docker -ErrorAction SilentlyContinue).Status -ne 'Running') { Start-Service docker }
           foreach ($arguments in @(@('--label', 'nimblescape.devspaces.volume=test', 'purge-test-labeled'), @('devspaces-worker-cache'), @('purge-test-keep'))) {
             docker volume create @arguments | Out-Null
             if ($LASTEXITCODE -ne 0) { throw "docker volume create $arguments failed" }
           }
+          # After the volumes: the Docker CLI cannot read a config.json with a byte order mark.
+          [System.IO.File]::WriteAllText((Join-Path $docker 'config.json'), $DockerConfig, (New-Object System.Text.UTF8Encoding $true))
           # The SSH key of Devspaces, and another key that stays.
           $ssh = Join-Path $env:USERPROFILE '.ssh'
           New-Item -ItemType Directory -Force -Path $ssh | Out-Null
@@ -207,10 +208,13 @@ jobs:
           $failures = New-Object System.Collections.Generic.List[string]
           function Expect([bool]$Condition, [string]$Text) { if (-not $Condition) { $failures.Add($Text) } }
           $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          # schtasks writes to standard error for a missing task, which stops Windows PowerShell under "Stop".
+          $ErrorActionPreference = 'Continue'
           $null = & schtasks.exe /Query /TN "nimblescape Devspaces WSL $sid" 2>&1
           Expect ($LASTEXITCODE -ne 0) 'The scheduled task of Devspaces is still there'
           $null = & schtasks.exe /Query /TN 'test other task' 2>&1
           Expect ($LASTEXITCODE -eq 0) 'The other scheduled task is gone'
+          $ErrorActionPreference = 'Stop'
           $run = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
           Expect ($null -eq $run.PSObject.Properties['nimblescape Devspaces WSL devspaces']) 'The start entry of Devspaces is still there'
           Expect ($null -ne $run.PSObject.Properties['test other entry']) 'The other start entry is gone'
