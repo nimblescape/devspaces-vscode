@@ -14,6 +14,8 @@ import { abortError } from '../core/ports';
 import { fakeVscode, resetFakeVscode } from './testing/fakeVscode';
 import { ControllerTexts } from './controllerTexts';
 import { WslSetupCommands, WslSetupTexts, type WslSetupCommandsDeps } from './wslSetupCommands';
+import type { VmReplacementStatus } from '../core/vm/vmReplacement';
+import { VmReplacementTexts } from './vmReplacementWindow';
 
 const { window } = fakeVscode;
 const FOLDER = 'C:\\Users\\ana\\AppData\\Local\\nimblescape\\devspaces\\wsl';
@@ -747,5 +749,37 @@ describe('the texts of the steps', () => {
     expect(WslSetupTexts.step({ kind: 'download', received: 0, total: 10 * 1_048_576 })).toBe('Downloading the VM of Devspaces: 0 of 10 MB.');
     expect(WslSetupTexts.step({ kind: 'register' })).toBe('Creating the WSL distribution.');
     expect(WslSetupTexts.step({ kind: 'start' })).toBe('Starting the WSL distribution and Docker. The first start can take some minutes.');
+  });
+});
+
+describe('the setup and the removal of the distribution during the replacement of the VM (R-VM-007)', () => {
+  const guard = (status: VmReplacementStatus) => ({ status: vi.fn(async () => status), discard: vi.fn(async () => undefined) });
+
+  it('sets up nothing while a replacement runs or waits with saved data', async () => {
+    for (const status of ['running', 'pending'] as const) {
+      await commands({ replacement: guard(status) }).setUp();
+      expect(await commands({ replacement: guard(status) }).ensureDockerHost()).toBe('notUsed');
+      expect(window.showInformationMessage).toHaveBeenCalledWith(VmReplacementTexts.blocked(status));
+    }
+    expect(setup.registration).not.toHaveBeenCalled();
+    expect(setup.setUp).not.toHaveBeenCalled();
+  });
+
+  it('removes nothing while a replacement runs, and removes the saved data with the distribution while it waits', async () => {
+    registered('own');
+    const running = guard('running');
+    await commands({ replacement: running }).remove();
+    await commands({ replacement: running }).removeAndSetUpAgain();
+    expect(await commands({ replacement: running }).removeForComputer()).toBe(VmReplacementTexts.blocked('running'));
+    expect(setup.remove).not.toHaveBeenCalled();
+
+    const pending = guard('pending');
+    window.showWarningMessage.mockResolvedValue(WslSetupTexts.remove);
+    await commands({ replacement: pending }).remove();
+    expect(setup.remove).toHaveBeenCalledTimes(1);
+    expect(pending.discard).toHaveBeenCalledTimes(1);
+    registered('own');
+    expect(await commands({ replacement: pending }).removeForComputer()).toBeUndefined();
+    expect(pending.discard).toHaveBeenCalledTimes(2);
   });
 });

@@ -2,13 +2,14 @@
 // © 2026 Hannes Stauss (scalarion@nimblescape.com)
 // Licensed under the MIT License. See LICENSE in the repository root for details.
 
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { silentLogger, type ProcessRunner, type RunResult } from '../ports';
 import { limaPaths } from './limaInstance';
-import { LimaSetup, LimaSetupError, type LimaSetupDeps, type LimaSetupStep } from './limaSetup';
+import { limaDiskDownload, LimaSetup, LimaSetupError, type LimaSetupDeps, type LimaSetupStep } from './limaSetup';
 import { LimaVm } from './limaVm';
 
 const GIB = 2 ** 30;
@@ -183,6 +184,30 @@ describe('LimaSetup', () => {
     expect(calls[4].at(-1)).toBe("sudo -n docker info --format '{{.ServerVersion}}'");
     // Lima keeps its own copy of the disk.
     expect(fs.readdirSync(path.join(home, '.nimblescape', 'devspaces', 'download'))).toEqual([]);
+  });
+
+  it('uses a disk that is already downloaded with the SHA-256 of the pin (the replacement of the VM), and downloads one with another content', async () => {
+    const content = Buffer.from('the disk of the image');
+    const digest = `sha256:${crypto.createHash('sha256').update(content).digest('hex')}`;
+    const disk = limaDiskDownload(limaPaths(home), 'arm64');
+    fs.mkdirSync(path.dirname(disk), { recursive: true });
+    fs.writeFileSync(disk, content);
+    let downloads = 0;
+    const steps: LimaSetupStep[] = [];
+    const downloadImage: LimaSetupDeps['downloadImage'] = async (options) => {
+      downloads += 1;
+      fs.writeFileSync(options.target, content);
+    };
+    await setup(fakeRunner({ status: '' }).runner, { imageDigest: () => digest, downloadImage }).setUp((step) => steps.push(step));
+    expect(downloads).toBe(0);
+    expect(steps.filter((step) => step.kind === 'download').at(-1)).toEqual({ kind: 'download', received: content.length, total: content.length });
+    expect(fs.existsSync(disk)).toBe(false);
+    // Another content (a disk of another version): downloaded again.
+    fs.rmSync(path.join(home, '.nimblescape', 'devspaces', 'vm'), { recursive: true, force: true });
+    fs.mkdirSync(path.dirname(disk), { recursive: true });
+    fs.writeFileSync(disk, 'an older disk');
+    await setup(fakeRunner({ status: '' }).runner, { imageDigest: () => digest, downloadImage }).setUp(() => undefined);
+    expect(downloads).toBe(1);
   });
 
   it('never creates a VM that exists, and refuses a broken one', async () => {

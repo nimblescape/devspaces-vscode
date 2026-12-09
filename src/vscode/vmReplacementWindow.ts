@@ -171,8 +171,9 @@ export class VmReplacementWindow {
     }
   }
 
-  /** Try Again of the message of an unfinished replacement. Never throws. */
-  tryAgain(): Promise<void> {
+  /** Try Again of the message of an unfinished replacement: after the run that showed it. Never throws. */
+  async tryAgain(): Promise<void> {
+    await this.running;
     return this.run('user');
   }
 
