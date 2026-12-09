@@ -113,10 +113,11 @@ function Invoke-DevspacesPurge([bool]$Force, [bool]$RemoveWsl, [bool]$KeepWsl) {
     $problems.Add($Text)
   }
 
-  # True when the answer to $Question is y or yes; the default is no.
+  # True when the answer to $Question is y or yes; the default is no. A byte order mark before the answer (from a
+  # pipe of Windows PowerShell into PowerShell 7) does not count.
   function Confirm-Answer([string]$Question) {
     $answer = Read-Host "$Question [y/N]"
-    return ($null -ne $answer) -and ($answer.Trim() -match '^(y|yes)$')
+    return ($null -ne $answer) -and ($answer.Replace([string][char]0xFEFF, '').Trim() -match '^(y|yes)$')
   }
 
   # Runs a program and returns its exit code and its output (standard output and standard error), as lines and as
