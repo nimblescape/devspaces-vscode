@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isAbortError, silentLogger, type RunResult, type StartedByteProcess } from '../ports';
 import {
   imageRelease,
+  MAX_AUTOMATIC_TRIES,
   MOVE_BUSY_EXIT_CODE,
   MOVE_NOT_TARGET_EXIT_CODE,
   parseMoveResult,
@@ -73,13 +74,13 @@ class FakeVm implements VmPlatform {
   failDownload: 'no' | 'error' | 'abort' = 'no';
   newRelease = 14;
   /** Something that Devspaces did not set up has the name of the VM (on Windows: a distribution of the user). */
-  foreign = false;
+  foreign: 'no' | 'user' | 'unclear' = 'no';
 
   async exists(): Promise<boolean> {
     return this.present;
   }
 
-  async occupied(): Promise<boolean> {
+  async occupied(): Promise<'no' | 'user' | 'unclear'> {
     return this.foreign;
   }
 
@@ -634,7 +635,7 @@ describe('VmReplacement.run', () => {
       .catch(() => undefined);
     expect(vm.present).toBe(false);
     // As a distribution "devspaces" that the user registered meanwhile.
-    vm.foreign = true;
+    vm.foreign = 'user';
     vm.failSetUp = false;
     vm.calls = [];
     const error = await replacement().run(progress).catch((caught: unknown) => caught);
@@ -646,6 +647,28 @@ describe('VmReplacement.run', () => {
     expect(readState()).toBeUndefined();
   });
 
+  it('tries again while something unclear has the name of the VM, and keeps the data after the automatic tries', async () => {
+    const paths = vmReplacementPaths(root);
+    vm.failSetUp = 'before';
+    await replacement()
+      .run(progress)
+      .catch(() => undefined);
+    vm.failSetUp = false;
+    vm.calls = [];
+    // As a distribution that WSL lists without its entry in the registry.
+    vm.foreign = 'unclear';
+    for (let attempt = 2; attempt < MAX_AUTOMATIC_TRIES; attempt++) {
+      const error = await replacement().run(progress).catch((caught: unknown) => caught);
+      expect(error).toMatchObject({ saved: true, notTarget: false });
+      expect(readState()).toMatchObject({ failures: attempt });
+    }
+    const error = await replacement().run(progress).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ saved: true, notTarget: true });
+    expect(fs.readdirSync(paths.folder).filter((name) => name.startsWith('kept-'))).toHaveLength(1);
+    expect(readState()).toBeUndefined();
+    expect(vm.calls).not.toContain('setUp');
+  });
+
   it('removes the saved data that a finished replacement could not remove, at the next run', async () => {
     const paths = vmReplacementPaths(root);
     fs.mkdirSync(paths.folder, { recursive: true });
@@ -655,15 +678,44 @@ describe('VmReplacement.run', () => {
     expect(fs.existsSync(paths.data)).toBe(false);
   });
 
-  it('keeps the saved data when the file of the state is there but cannot be read', async () => {
+  it('keeps the saved data while the file of the state cannot be read, and waits for it', async () => {
     const paths = vmReplacementPaths(root);
     fs.mkdirSync(paths.folder, { recursive: true });
     fs.writeFileSync(paths.data, 'the only copy of the devspaces');
-    // As while a virus scanner holds the file, or after a write that broke it.
+    fs.writeFileSync(paths.state, JSON.stringify({ phase: 'saved', from: 13, to: 14, version: 'v', startedAt: 1 }));
+    // As while a virus scanner holds the file.
+    const readFile = fs.promises.readFile.bind(fs.promises);
+    const spy = vi.spyOn(fs.promises, 'readFile').mockImplementation(async (file, options) => {
+      if (file === paths.state) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+      return readFile(file, options);
+    });
+    try {
+      const replacing = replacement();
+      expect(await replacing.status()).toBe('pending');
+      expect(await replacementKeepsFolder(root)).toContain('saved data');
+      expect(await replacing.run(progress)).toEqual({ kind: 'busy' });
+      expect(vm.calls).toEqual([]);
+      expect(fs.readFileSync(paths.data, 'utf8')).toBe('the only copy of the devspaces');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('keeps the saved data in a file of its own when the file of the state is damaged', async () => {
+    const paths = vmReplacementPaths(root);
+    fs.mkdirSync(paths.folder, { recursive: true });
+    fs.writeFileSync(paths.data, 'the only copy of the devspaces');
     fs.writeFileSync(paths.state, '{"phase": "sav');
-    vm.release = 14;
-    expect(await replacement().run(progress)).toEqual({ kind: 'current', release: 14 });
-    expect(fs.readFileSync(paths.data, 'utf8')).toBe('the only copy of the devspaces');
+    const replacing = replacement();
+    expect(await replacing.status()).toBe('pending');
+    const error = await replacing.run(progress).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ saved: true, notTarget: true });
+    const kept = fs.readdirSync(paths.folder).filter((name) => name.startsWith('kept-'));
+    expect(kept).toHaveLength(1);
+    expect(fs.readFileSync(path.join(paths.folder, kept[0] ?? ''), 'utf8')).toBe('the only copy of the devspaces');
+    expect(fs.existsSync(paths.state)).toBe(false);
+    expect(await replacing.status()).toBe('none');
+    expect(vm.calls).toEqual([]);
   });
 
   it('ends the replacement when the file of the data cannot be removed at its end', async () => {

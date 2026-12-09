@@ -99,7 +99,7 @@ export async function replacementBlock(guard: Pick<VmReplacementGuard, 'status'>
 }
 
 export interface VmReplacementWindowDeps {
-  replacement: Pick<VmReplacement, 'run' | 'due' | 'lastCheck' | 'noteCheck' | 'pending' | 'vmExists' | 'targetRelease' | 'paths'>;
+  replacement: Pick<VmReplacement, 'run' | 'due' | 'lastCheck' | 'noteCheck' | 'pending' | 'status' | 'vmExists' | 'targetRelease' | 'paths'>;
   logger: Logger;
   showLog: () => void;
   /** devspaces.cacheUpdateSchedule and the time zone of this computer (monitorSettings.forOpen). */
@@ -163,6 +163,8 @@ export class VmReplacementWindow {
         }
         return;
       }
+      // A file of the state that cannot be read: the run tells whether it is held for now or damaged.
+      if ((await replacement.status()) === 'pending') return await this.run('pending');
       if (!(await replacement.due())) return;
       const now = this.now();
       // A computer without the VM (for example with a remote host only) gets no files of the replacement. A VM that the

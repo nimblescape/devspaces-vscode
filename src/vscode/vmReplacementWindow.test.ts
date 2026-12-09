@@ -32,6 +32,7 @@ let last: number | undefined;
 let due: boolean;
 let vmExists: boolean;
 let pending: ReplacementState | undefined;
+let status: VmReplacementStatus;
 /** What the replacement gives: an outcome, or an error; `visible`: it shows its progress first. */
 let result: { outcome?: VmReplacementOutcome; error?: unknown; visible: boolean };
 let replacement: VmReplacementWindowDeps['replacement'] & { run: Mock<VmReplacementWindowDeps['replacement']['run']>; noteCheck: Mock<(at: number) => Promise<void>>; due: Mock<() => Promise<boolean>> };
@@ -60,6 +61,7 @@ beforeEach(() => {
   due = true;
   vmExists = true;
   pending = undefined;
+  status = 'none';
   result = { outcome: { kind: 'replaced', from: 13, to: 14 }, visible: true };
   afterReplaced = vi.fn(async () => undefined);
   onDidChange = vi.fn();
@@ -78,6 +80,7 @@ beforeEach(() => {
       last = at;
     }),
     pending: vi.fn(async () => pending),
+    status: vi.fn(async () => status),
     vmExists: vi.fn(async () => vmExists),
     targetRelease: 14,
     paths: { folder: '', state: '', record: '', data: DATA, lock: '', active: '' },
@@ -144,6 +147,15 @@ describe('VmReplacementWindow.tick', () => {
     await checking.tick();
     expect(replacement.vmExists).toHaveBeenCalledTimes(2);
     expect(replacement.noteCheck).toHaveBeenCalledWith(clock);
+  });
+
+  it('runs at once while a file of the state is there that cannot be read, without the schedule', async () => {
+    status = 'pending';
+    due = false;
+    result = { outcome: { kind: 'busy' }, visible: false };
+    await replacementWindow().tick();
+    expect(replacement.run).toHaveBeenCalledTimes(1);
+    expect(replacement.noteCheck).not.toHaveBeenCalled();
   });
 
   it('asks the VM nothing while the image of the pin has no newer release than the last check found', async () => {

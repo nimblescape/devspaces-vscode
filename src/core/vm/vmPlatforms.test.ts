@@ -154,11 +154,11 @@ describe('wslReplacementPlatform', () => {
     expect(calls[0].args).toEqual(['-d', 'devspaces', '-u', 'root', '--cd', '/', '--exec', 'sh', '/run/devspaces-move', 'release']);
   });
 
-  it('counts as taken only a distribution of the user in the registry, not one whose registration did not end', async () => {
-    expect(await wsl('foreign').platform.occupied()).toBe(true);
-    expect(await wsl('foreign', { inRegistry: false }).platform.occupied()).toBe(false);
-    expect(await wsl('own').platform.occupied()).toBe(false);
-    expect(await wsl('none').platform.occupied()).toBe(false);
+  it('tells a distribution of the user in the registry from one whose registration did not end', async () => {
+    expect(await wsl('foreign').platform.occupied()).toBe('user');
+    expect(await wsl('foreign', { inRegistry: false }).platform.occupied()).toBe('unclear');
+    expect(await wsl('own').platform.occupied()).toBe('no');
+    expect(await wsl('none').platform.occupied()).toBe('no');
   });
 
   it('removes only its own distribution, under the lock of the setup', async () => {

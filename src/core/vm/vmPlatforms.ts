@@ -84,7 +84,7 @@ export function limaReplacementPlatform(deps: LimaReplacementPlatformDeps): VmPl
     name: 'the Lima VM of Devspaces',
     exists: () => vm.exists(),
     // The instance of Lima lives in the own folder of Devspaces (LIMA_HOME): nothing else takes its name.
-    occupied: async () => false,
+    occupied: async () => 'no' as const,
     imageSize: async () => vmImageFile('lima', arch, deps.pin)?.size,
     downloadFile: async () => prefetched(),
     async run(command, options): Promise<RunResult> {
@@ -167,8 +167,11 @@ export function wslReplacementPlatform(deps: WslReplacementPlatformDeps): VmPlat
     // `sure`: a distribution that cannot be told is no missing one.
     exists: async () => (await setup.registration(undefined, true)) === 'own',
     // A distribution that WSL lists without its entry in the registry (a registration or a removal that did not end) is
-    // none of the user: the setup then fails, and the replacement tries again.
-    occupied: async () => (await setup.registration(undefined, true)) === 'foreign' && (await setup.userDistribution()),
+    // not clearly one of the user.
+    occupied: async () => {
+      if ((await setup.registration(undefined, true)) !== 'foreign') return 'no';
+      return (await setup.userDistribution()) ? 'user' : 'unclear';
+    },
     imageSize: async () => (await image())?.size,
     downloadFile: async () => {
       const file = await image();

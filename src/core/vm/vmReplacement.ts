@@ -440,7 +440,9 @@ export async function replacementKeepsFolder(root: string, now: number = Date.no
     // No lock: no replacement runs.
   }
   const state = await readJson<Partial<ReplacementState>>(paths.state).catch(() => undefined);
-  if (state?.phase === 'saved') return `The saved data of the VM of Devspaces waits for its new VM in ${paths.folder}`;
+  // A file of the state that cannot be read counts as saved data, while its data is there.
+  const unreadable = state === undefined && (await exists(paths.state)) && (await exists(paths.data));
+  if (state?.phase === 'saved' || unreadable) return `The saved data of the VM of Devspaces waits for its new VM in ${paths.folder}`;
   const [kept] = await keptFiles(paths.folder);
   return kept !== undefined ? `The saved data of an earlier VM of Devspaces is kept in ${kept}` : undefined;
 }
@@ -556,8 +558,12 @@ export interface VmPlatform {
   readonly name: string;
   /** Whether the VM of Devspaces exists (on Windows: the distribution that Devspaces set up). */
   exists(): Promise<boolean>;
-  /** Whether something that Devspaces did not set up has the name of the VM (on Windows: a distribution `devspaces` of the user). */
-  occupied(): Promise<boolean>;
+  /**
+   * Whether something that Devspaces did not set up has the name of the VM: `user` (on Windows: a distribution
+   * `devspaces` of the user), `unclear` (on Windows: a distribution that WSL lists without its entry in the registry, a
+   * registration or a removal that did not end), or `no`.
+   */
+  occupied(): Promise<'no' | 'user' | 'unclear'>;
   /** The size of the file of the image of the pin for this computer, or undefined when the pin has none. */
   imageSize(): Promise<number | undefined>;
   /**
@@ -661,7 +667,16 @@ export class VmReplacement implements VmReplacementGuard {
         // No lock: no replacement runs.
       }
     }
-    return (await this.pending().catch(() => undefined)) !== undefined ? 'pending' : 'none';
+    if ((await this.pending().catch(() => undefined)) !== undefined) return 'pending';
+    // A file of the state that cannot be read now (a virus scanner holds it) or is damaged may still be the only copy of
+    // the devspaces with its data: nothing that asks no question removes it, and the next run of a window decides.
+    return (await this.unreadableState()) ? 'pending' : 'none';
+  }
+
+  /** Whether the file of the state and the file of the data are there, but the state cannot be read. Never throws. */
+  private async unreadableState(): Promise<boolean> {
+    if (!(await exists(this.paths.state)) || !(await exists(this.paths.data))) return false;
+    return (await this.readState().catch(() => undefined)) === undefined;
   }
 
   /**
@@ -752,6 +767,19 @@ export class VmReplacement implements VmReplacementGuard {
 
   private async runLocked(progress: ReplacementProgress): Promise<VmReplacementOutcome> {
     const { platform, logger } = this.deps;
+    if (await this.unreadableState()) {
+      const read = await fs.promises.readFile(this.paths.state, 'utf8').then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      if (read !== undefined) {
+        // Held by another program for now: the next check tries again.
+        logger.warn(`The state of the replacement of the VM (${this.paths.state}) cannot be read now: ${errorMessage(read)}`);
+        return { kind: 'busy' };
+      }
+      // Damaged: without its SHA-256, the data cannot go into a VM; it is kept, and the replacement ends.
+      throw await this.keep(new VmReplacementError(true, `The state of the replacement of the VM (${this.paths.state}) is damaged.`, this.paths.data, true));
+    }
     const state = await this.readState();
     if (state?.phase === 'saved') {
       if (await exists(this.paths.data)) {
@@ -929,8 +957,15 @@ export class VmReplacement implements VmReplacementGuard {
         } else {
           throw new VmReplacementError(true, `${name} has Debian ${vm.release}, but it is not the new VM of the replacement: it was set up meanwhile.`, this.paths.data, true);
         }
-      } else if (await platform.occupied()) {
-        throw new VmReplacementError(true, `Something that Devspaces did not set up has the name of ${platform.name} now.`, this.paths.data, true);
+      } else {
+        const taken = await platform.occupied();
+        if (taken === 'user') throw new VmReplacementError(true, `Something that Devspaces did not set up has the name of ${platform.name} now.`, this.paths.data, true);
+        if (taken === 'unclear') {
+          const why = `Something has the name of ${platform.name}, but Devspaces cannot tell what it is (a registration or a removal that did not end)`;
+          // It may end by itself; after the automatic tries, the data is kept, so that the flows of Devspaces are free again.
+          if ((state.failures ?? 0) + 1 >= MAX_AUTOMATIC_TRIES) throw new VmReplacementError(true, `${why}.`, this.paths.data, true);
+          throw new Error(`${why}; Devspaces tries again.`);
+        }
       }
       if (!(await platform.exists())) {
         report({ kind: 'create' });
