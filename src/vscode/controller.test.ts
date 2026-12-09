@@ -36,7 +36,7 @@ import { availableDevspaces } from '../core/ownership';
 import { LIMA_HOST, WSL_HOST, dockerTargetOf, remoteDockerTarget, type DockerTarget } from '../core/docker/dockerHost';
 import { DockerTargets, NO_DOCKER_HOST_TARGET, operationDockerTarget, runWithDockerTarget } from '../core/docker/dockerTargets';
 import { silentLogger } from '../core/ports';
-import type { AccountListing, Devspace, DevspaceSource, DiscoveryData, ExtensionSettings, GitHubAccount, GitSummary, RepositoryInfo, WindowStatus } from '../core/types';
+import type { AccountListing, Devspace, DevspaceSource, DiscoveryData, ExtensionSettings, GitHubAccount, GitSummary, RepositoryInfo, VmForFlowResult, WindowStatus } from '../core/types';
 import { GITHUB_ENTERPRISE_CONTEXT_KEY, SIGNED_IN_CONTEXT_KEY } from './auth';
 import { Commands } from './commands';
 import { CONNECTED_CONTEXT_KEY, Controller, HELPER_BUILDS_STOP_WAIT_MS, type ControllerDeps } from './controller';
@@ -8561,9 +8561,9 @@ describe('A course link to Devspaces', () => {
    * also records the host of each open in the worker in `hosts`).
    */
   function withoutDocker(
-    result: 'used' | 'notUsed' | 'unavailable',
+    result: VmForFlowResult,
     wslAfterInstall?: ControllerDeps['wslAfterInstall'],
-    limaResult?: 'used' | 'notUsed' | 'unavailable',
+    limaResult?: VmForFlowResult,
     initial: DockerTarget = dockerTargetOf('npipe:////./pipe/docker_engine', 'default'),
   ) {
     let target: DockerTarget = initial;
@@ -8666,6 +8666,41 @@ describe('A course link to Devspaces', () => {
     expect(warningMessages()).toEqual([]);
     expect(fakeVscode.window.showErrorMessage).not.toHaveBeenCalled();
     expect(h.logger.info).toHaveBeenCalledWith('The link opened nothing now: Devspaces does not use the WSL distribution of Devspaces, and this computer has no Docker.');
+  });
+
+  // After a setup that showed its error, the last line of the log names the failed setup and points to that error, not
+  // "Devspaces does not use the WSL distribution" (Hannes's Windows test, 2026-12-09).
+  it('says that the link opened nothing because the setup of the VM failed or was cancelled', async () => {
+    const failed = withoutDocker('failed');
+    await h.controller.openLink(courseLink('MySchool/module-ts-2-<username>'));
+    expect(failed.hosts).toEqual([]);
+    expect(h.service.openInWorker).not.toHaveBeenCalled();
+    expect(h.logger.info).toHaveBeenCalledWith(
+      'The link opened nothing, because Docker in the WSL distribution of Devspaces could not be set up or used. The message above says why. Open the link again when the problem is solved.',
+    );
+    expect(h.logger.info).not.toHaveBeenCalledWith(expect.stringContaining('does not use'));
+    withoutDocker('cancelled');
+    await h.controller.openLink(courseLink('MySchool/module-ts-2-<username>'));
+    expect(h.service.openInWorker).not.toHaveBeenCalled();
+    expect(h.logger.info).toHaveBeenCalledWith('The link opened nothing, because the setup of Docker in the WSL distribution of Devspaces was cancelled.');
+    const lima = withoutDocker('unavailable', undefined, 'failed');
+    await h.controller.openLink(courseLink('MySchool/module-ts-2-<username>'));
+    expect(lima.hosts).toEqual([]);
+    expect(h.logger.info).toHaveBeenCalledWith(
+      'The link opened nothing, because Docker in the VM of Devspaces could not be set up or used. The message above says why. Open the link again when the problem is solved.',
+    );
+  });
+
+  it('says that the setup after the restart of Windows stopped when the setup failed or was cancelled', async () => {
+    const take = vi.fn(async () => ({ createdAt: iso(NOW - 600_000) }));
+    withoutDocker('failed', { take });
+    await h.controller.goOnAfterWslInstall();
+    expect(h.logger.info).toHaveBeenCalledWith(
+      'The setup after the restart of Windows stopped, because Docker in the WSL distribution of Devspaces could not be set up or used. The message above says why. Set up Docker for Devspaces again when the problem is solved.',
+    );
+    withoutDocker('cancelled', { take });
+    await h.controller.goOnAfterWslInstall();
+    expect(h.logger.info).toHaveBeenCalledWith('The setup after the restart of Windows was cancelled.');
   });
 
   // After the restart of Windows that the installation of WSL asked for (R-ENG-005): nothing stalls; the first window

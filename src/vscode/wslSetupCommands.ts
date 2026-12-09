@@ -26,7 +26,7 @@ import {
 import { errorMessage } from '../core/errors';
 import { Actions, dockerHostReason } from '../core/messages';
 import { isAbortError, type Logger } from '../core/ports';
-import type { LinkUri } from '../core/types';
+import type { LinkUri, VmForFlowResult } from '../core/types';
 import { DockerSetupUiTexts } from './dockerSetup';
 import { showErrorMessage, showInformationMessage, showWarningMessage } from './notifications';
 import { ControllerTexts } from './controllerTexts';
@@ -228,13 +228,15 @@ export class WslSetupCommands {
    * Otherwise as "Set Up Docker for Devspaces in WSL…": the check of WSL (without WSL, it installs WSL, and the setup
    * and the link go on after the restart of Windows), the setup with its progress, and the use, all without a question.
    * A distribution `devspaces` that the user made is offered for use in a modal question. `used`: Devspaces uses the
-   * distribution now. `notUsed`: it does not (a closed question, the installation of WSL, or a problem with its
-   * message). `unavailable`: this computer has no WSL setup (not Windows, or no LOCALAPPDATA); nothing is shown. Never
-   * throws.
+   * distribution now. `failed`: the check of WSL, the setup or the use of the distribution showed an error message.
+   * `cancelled`: the user cancelled the check or the setup. `notUsed`: it does not use it for another reason with its
+   * own message (a closed question, a setup or removal in this or another window, the installation of WSL, or the
+   * restart of Windows that it needs). `unavailable`: this computer has no WSL setup (not Windows, or no LOCALAPPDATA);
+   * nothing is shown. Never throws.
    */
-  async ensureDockerHost(link?: LinkUri): Promise<'used' | 'notUsed' | 'unavailable'> {
+  async ensureDockerHost(link?: LinkUri): Promise<VmForFlowResult> {
     if (this.deps.setup === undefined || this.deps.folder === undefined) return 'unavailable';
-    return (await this.run('flow', link)) ? 'used' : 'notUsed';
+    return this.run('flow', link);
   }
 
   /**
@@ -252,14 +254,14 @@ export class WslSetupCommands {
     }
   }
 
-  /** setUp (`command`) or ensureDockerHost (`flow`, with its link); true when Devspaces uses the distribution afterwards. */
-  private async run(mode: 'command' | 'flow', link?: LinkUri): Promise<boolean> {
+  /** setUp (`command`) or ensureDockerHost (`flow`, with its link), with the result of ensureDockerHost. */
+  private async run(mode: 'command' | 'flow', link?: LinkUri): Promise<Exclude<VmForFlowResult, 'unavailable'>> {
     const { setup, folder } = this.deps;
     if (setup === undefined || folder === undefined) {
       this.inform(this.deps.isWindows ? WslSetupTexts.noLocalAppData : WslSetupTexts.notWindows);
-      return false;
+      return 'notUsed';
     }
-    if (!this.start()) return false;
+    if (!this.start()) return 'notUsed';
     try {
       const plan = await this.withProgress(WslSetupTexts.checking, async (signal): Promise<{ registration: 'own' } | { registration: 'foreign' } | { registration: 'none'; image: WslImage }> => {
         const registration = await setup.registration(signal);
@@ -284,20 +286,24 @@ export class WslSetupCommands {
         if (mode === 'flow') {
           // The flow waits for the answer, so the question is modal: it cannot stay open unnoticed.
           const choice = await showInformationMessage(WslSetupTexts.foreign, { modal: true }, WslSetupTexts.useIt);
-          return await this.usedNow(choice === WslSetupTexts.useIt && (await this.deps.useHost(WSL_HOST)));
+          if (choice !== WslSetupTexts.useIt) return 'notUsed';
+          // useHost shows its own problem.
+          return await this.usedNow(await this.deps.useHost(WSL_HOST));
         }
         // Not awaited: a message that nobody answers must not block the next setup or removal here.
         showInformationMessage(WslSetupTexts.foreign, WslSetupTexts.useIt)
           .then((choice) => (choice === WslSetupTexts.useIt ? this.deps.useHost(WSL_HOST) : undefined))
           .then(undefined, (error: unknown) => this.deps.logger.error(`${WSL_HOST} could not be used: ${errorMessage(error)}`));
-        return false;
+        return 'notUsed';
       }
       if (plan.registration === 'own') {
         // The distribution of Devspaces is used as it is (useHost tests it): its VM upgrades its packages itself. Under
         // the lock of all windows, so that a removal in another window does not come between.
         this.deps.logger.info(`The WSL distribution ${WSL_DISTRIBUTION} of Devspaces exists, so Devspaces uses it.`);
         const done = await setup.locked(async () => ((await setup.registration()) === 'own' ? { used: await this.deps.useHost(WSL_HOST) } : false));
-        return await this.usedNow(this.finished(done)?.used === true);
+        const result = this.finished(done);
+        // useHost shows its own problem; finished shows the message of a change in another window.
+        return result === undefined ? 'notUsed' : await this.usedNow(result.used);
       }
       // A new distribution needs no question: the click or the link is the decision, and the log names the download and
       // the folder.
@@ -317,26 +323,27 @@ export class WslSetupCommands {
         return { used: await this.deps.useHost(WSL_HOST), separation: ready.separation };
       });
       const result = this.finished(done);
+      if (result === undefined) return 'notUsed';
       // Not under the lock: only a message.
-      if (result !== undefined) await this.warnDockerDesktop(result.separation);
-      // This message says that the setup itself is done.
-      if (result !== undefined && !result.used) this.inform(WslSetupTexts.readyNotUsed);
-      return await this.usedNow(result?.used === true);
+      await this.warnDockerDesktop(result.separation);
+      // This message says that the setup itself is done; useHost showed its problem.
+      if (!result.used) this.inform(WslSetupTexts.readyNotUsed);
+      return await this.usedNow(result.used);
     } catch (error) {
       if (isWslSetupError(error) && error.problem === 'wslMissing') {
         // Docker for Devspaces needs WSL: its installation comes next, in a terminal (Windows asks for administrator
         // permission). After the restart of Windows, the setup goes on, with the link.
         this.deps.logger.info(`WSL is not installed, so Devspaces installs WSL 2 first: ${error.message}`);
         this.installWsl(link);
-        return false;
+        return 'notUsed';
       }
       if (isWslSetupError(error) && error.problem === 'restartNeeded') {
         this.deps.logger.info(`${error.message} The setup of Docker for Devspaces goes on after the restart.`);
         this.inform(WslSetupTexts.problem(error.problem));
-        return false;
+        return 'notUsed';
       }
       this.showFailure(error, WslSetupTexts.failed, 'The setup of the WSL distribution of Devspaces was cancelled.');
-      return false;
+      return isAbortError(error) ? 'cancelled' : 'failed';
     } finally {
       this.running = false;
     }
@@ -507,7 +514,7 @@ export class WslSetupCommands {
     }
     if (!removed) return;
     this.deps.logger.info(WslSetupTexts.removedToSetUpAgain);
-    if (!(await this.run('flow'))) {
+    if ((await this.run('flow')) !== 'used') {
       await this.forgetHostWhenGone(setup);
       return;
     }
@@ -659,10 +666,14 @@ export class WslSetupCommands {
     );
   }
 
-  /** `used`, after the record of the installation of WSL is forgotten when Devspaces uses the distribution (wslInstallDone). */
-  private async usedNow(used: boolean): Promise<boolean> {
-    if (used) await this.deps.wslInstallDone?.();
-    return used;
+  /**
+   * `used` when Devspaces uses the distribution, after the record of the installation of WSL is forgotten
+   * (wslInstallDone); `failed` when it does not (useHost showed its problem), and the record stays.
+   */
+  private async usedNow(used: boolean): Promise<'used' | 'failed'> {
+    if (!used) return 'failed';
+    await this.deps.wslInstallDone?.();
+    return 'used';
   }
 
   /** "Install WSL 2" of the Docker setup (`wsl --install --no-distribution` in a terminal), with the link of a flow. Not awaited. */
