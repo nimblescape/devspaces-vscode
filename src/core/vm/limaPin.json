@@ -1,28 +1,28 @@
 {
-  "version": "2.3.0",
+  "version": "2.3.1",
   "files": {
     "mac-aarch64": {
-      "url": "https://github.com/lima-vm/lima/releases/download/v2.3.0/lima-2.3.0-Darwin-arm64.tar.gz",
-      "size": 50317981,
-      "sha256": "b7af444bd8f91d3c307477e562f2cf3bd7595d62b9429185e4fa841563578cfc",
+      "url": "https://github.com/lima-vm/lima/releases/download/v2.3.1/lima-2.3.1-Darwin-arm64.tar.gz",
+      "size": 52824492,
+      "sha256": "79d2b6c357cfd1c4a93ead440d7f545c5b5e159d1c2090c4a2b418cfa4198bc1",
       "guestAgent": "share/lima/lima-guestagent.Linux-aarch64.gz"
     },
     "mac-x86_64": {
-      "url": "https://github.com/lima-vm/lima/releases/download/v2.3.0/lima-2.3.0-Darwin-x86_64.tar.gz",
-      "size": 37793345,
-      "sha256": "d58bc7d6b8158d638720d8c8fdb17eb58527dfead6a29a5b60f48a35ee4a65a6",
+      "url": "https://github.com/lima-vm/lima/releases/download/v2.3.1/lima-2.3.1-Darwin-x86_64.tar.gz",
+      "size": 39578512,
+      "sha256": "56a2c9f6a78267d333ebd48da3e254898dc5dce81eb16757e8908404de909baf",
       "guestAgent": "share/lima/lima-guestagent.Linux-x86_64.gz"
     },
     "linux-aarch64": {
-      "url": "https://github.com/lima-vm/lima/releases/download/v2.3.0/lima-2.3.0-Linux-aarch64.tar.gz",
-      "size": 33648446,
-      "sha256": "7e295d243d9b9439fa05628500daff4371a6861cc7e995ac4af4a0781f736cc6",
+      "url": "https://github.com/lima-vm/lima/releases/download/v2.3.1/lima-2.3.1-Linux-aarch64.tar.gz",
+      "size": 35125420,
+      "sha256": "95860913c46c8e6be92c56fa12e878fd81d37f072edae4456bde10433146e1fc",
       "guestAgent": "share/lima/lima-guestagent.Linux-aarch64.gz"
     },
     "linux-x86_64": {
-      "url": "https://github.com/lima-vm/lima/releases/download/v2.3.0/lima-2.3.0-Linux-x86_64.tar.gz",
-      "size": 37520217,
-      "sha256": "cc8ba97f1c801b899f7c9eda9919dfc4ce4fa2c140c53e5add15aa2d0a1936f9",
+      "url": "https://github.com/lima-vm/lima/releases/download/v2.3.1/lima-2.3.1-Linux-x86_64.tar.gz",
+      "size": 39281750,
+      "sha256": "7689effbf7725295236084c620d8f6c53e3a5a8d262f14c92fd2e19459e51f13",
       "guestAgent": "share/lima/lima-guestagent.Linux-x86_64.gz"
     }
   }
