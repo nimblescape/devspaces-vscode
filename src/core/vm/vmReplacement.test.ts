@@ -704,6 +704,8 @@ describe('VmReplacement.run', () => {
       const error = await replacement().run(progress).catch((caught: unknown) => caught);
       expect(error).toMatchObject({ saved: true, notTarget: false, file: paths.data });
       expect(await replacement().status()).toBe('pending');
+      // A failed try: after the automatic tries, only Try Again goes on.
+      expect(readState()).toMatchObject({ failures: 1 });
     } finally {
       spy.mockRestore();
     }

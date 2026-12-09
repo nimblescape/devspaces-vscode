@@ -33,6 +33,8 @@ export const VM_REPLACEMENT_TICK_MS = 10 * 60_000;
 export const VM_REPLACEMENT_FIRST_TICK_MS = 5 * 60_000;
 /** The first check of a window after its start while a replacement waits with saved data. */
 export const VM_REPLACEMENT_PENDING_TICK_MS = 30_000;
+/** The time between two runs of a window for a file of the state that cannot be read or is damaged (each shows its error). */
+export const VM_REPLACEMENT_UNREADABLE_RETRY_MS = 60 * 60_000;
 /** After an answer that the VM does not exist, the time until a window asks again (on Windows each answer runs wsl.exe). */
 export const VM_REPLACEMENT_NO_VM_MS = 6 * 60 * 60_000;
 
@@ -133,8 +135,8 @@ export class VmReplacementWindow {
   private stopShown = false;
   /** The last run waited for the Monitor: the next check tries again, without a new time of the schedule. */
   private retrySoon = false;
-  /** The run for a file of the state that cannot be read or is damaged ran in this window (once, then Try Again). */
-  private unreadableRun = false;
+  /** When the run for a file of the state that cannot be read or is damaged last ran in this window (then once an hour). */
+  private unreadableRunAt: number | undefined;
   /** Until this time, the VM counts as missing (VM_REPLACEMENT_NO_VM_MS after the last answer that it does not exist). */
   private noVmUntil = 0;
 
@@ -170,14 +172,17 @@ export class VmReplacementWindow {
         return;
       }
       this.stopShown = false;
-      // A file of the state that cannot be read or is damaged, next to the saved data: one run in this window, which keeps
-      // the data of a damaged state, or shows the error of an unreadable one with Try Again.
+      // A file of the state that cannot be read or is damaged, next to the saved data: one run in this window each hour,
+      // which keeps the data of a damaged state, or shows the error of an unreadable one with Try Again.
       if ((await replacement.status()) === 'pending') {
-        if (this.unreadableRun) return;
-        this.unreadableRun = true;
+        const at = this.now();
+        if (this.unreadableRunAt !== undefined && at >= this.unreadableRunAt && at - this.unreadableRunAt < VM_REPLACEMENT_UNREADABLE_RETRY_MS) return;
+        // The state may be readable again now (a read of pending that failed once): the next check takes it as usual.
+        if ((await replacement.pending()) !== undefined) return;
+        this.unreadableRunAt = at;
         return await this.run('pending');
       }
-      this.unreadableRun = false;
+      this.unreadableRunAt = undefined;
       if (!(await replacement.due())) return;
       const now = this.now();
       // A computer without the VM (for example with a remote host only) gets no files of the replacement. A VM that the

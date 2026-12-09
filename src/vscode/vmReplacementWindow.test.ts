@@ -18,6 +18,7 @@ import {
   VM_REPLACEMENT_NO_VM_MS,
   VM_REPLACEMENT_PENDING_TICK_MS,
   VM_REPLACEMENT_TICK_MS,
+  VM_REPLACEMENT_UNREADABLE_RETRY_MS,
   VmReplacementTexts,
   VmReplacementWindow,
   type VmReplacementWindowDeps,
@@ -149,14 +150,20 @@ describe('VmReplacementWindow.tick', () => {
     expect(replacement.noteCheck).toHaveBeenCalledWith(clock);
   });
 
-  it('runs once in a window while a file of the state is there that cannot be read, and shows its error with Try Again', async () => {
+  it('runs once an hour in a window while a file of the state is there that cannot be read, and shows its error with Try Again', async () => {
     status = 'pending';
     due = false;
     result = { error: new VmReplacementError(true, 'The state cannot be read: EACCES', DATA, false, true), visible: false };
-    const checking = replacementWindow();
+    let clock = NOW;
+    const checking = replacementWindow(() => clock);
     await checking.tick();
+    clock += VM_REPLACEMENT_TICK_MS;
     await checking.tick();
     expect(replacement.run).toHaveBeenCalledTimes(1);
+    // Once an hour, so that a dismissed message does not leave the flows waiting for good.
+    clock = NOW + VM_REPLACEMENT_UNREADABLE_RETRY_MS;
+    await checking.tick();
+    expect(replacement.run).toHaveBeenCalledTimes(2);
     expect(replacement.noteCheck).not.toHaveBeenCalled();
     expect(window.showErrorMessage).toHaveBeenCalledWith(VmReplacementTexts.unreadable(DATA), Actions.tryAgain, Actions.showDetails);
     // Later, saved data that waits for Try Again after the automatic tries still gets its message.

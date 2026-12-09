@@ -1000,11 +1000,16 @@ export class VmReplacement implements VmReplacementGuard {
           // the flows of Devspaces are free again.
           const unclear = (state.unclear ?? 0) + 1;
           if (unclear >= MAX_AUTOMATIC_TRIES) throw new VmReplacementError(true, `${why}.`, this.paths.data, true);
+          await this.ensureHeld();
           await this.writeState({ ...state, unclear });
           throw new UnclearNameError(`${why}; Devspaces tries again.`, this.paths.data);
         }
-        // It ended: a later one counts from the start.
-        if (state.unclear !== undefined) state = { ...state, unclear: undefined };
+      }
+      if (state.unclear !== undefined) {
+        // The name is clear now: a later unclear one counts from the start.
+        state = { ...state, unclear: undefined };
+        await this.ensureHeld();
+        await this.writeState(state);
       }
       if (!(await platform.exists())) {
         report({ kind: 'create' });
@@ -1023,12 +1028,20 @@ export class VmReplacement implements VmReplacementGuard {
       if (error instanceof LockLostError) throw error;
       // Its own count is written: it is no failure of the replacement, so the automatic tries go on until it keeps the data.
       if (error instanceof UnclearNameError) throw error;
-      if (error instanceof VmReplacementError && error.notTarget) throw await this.keep(error);
-      if (error instanceof VmReplacementError && !error.saved) throw error;
-      const failures = (state.failures ?? 0) + 1;
-      await this.writeState({ ...state, failures }).catch((writeError: unknown) => logger.warn(`The state of the replacement could not be written: ${errorMessage(writeError)}`));
-      if (error instanceof VmReplacementError) throw error;
-      throw new VmReplacementError(true, `The new VM of Devspaces could not get the saved data: ${errorMessage(error)}`, this.paths.data);
+      let failed = error;
+      if (failed instanceof VmReplacementError && failed.notTarget) {
+        failed = await this.keep(failed);
+        // Kept: the replacement has ended. Else the data could not be moved, which counts as a failed try.
+        if (failed instanceof VmReplacementError && failed.notTarget) throw failed;
+      }
+      if (failed instanceof VmReplacementError && !failed.saved) throw failed;
+      // A window that lost the lock leaves the state to the window that holds it now.
+      if (await this.isHeld()) {
+        const failures = (state.failures ?? 0) + 1;
+        await this.writeState({ ...state, failures }).catch((writeError: unknown) => logger.warn(`The state of the replacement could not be written: ${errorMessage(writeError)}`));
+      }
+      if (failed instanceof VmReplacementError) throw failed;
+      throw new VmReplacementError(true, `The new VM of Devspaces could not get the saved data: ${errorMessage(failed)}`, this.paths.data);
     }
     return this.done(state);
   }
@@ -1116,7 +1129,12 @@ export class VmReplacement implements VmReplacementGuard {
 
   /** Throws a LockLostError when another window took the lock (before each step that changes the VM or the files). */
   private async ensureHeld(): Promise<void> {
-    if (this.held !== undefined && !(await this.held().catch(() => false))) throw new LockLostError();
+    if (!(await this.isHeld())) throw new LockLostError();
+  }
+
+  /** Whether this window still holds the lock of the replacement (true outside of run). */
+  private async isHeld(): Promise<boolean> {
+    return this.held === undefined || (await this.held().catch(() => false));
   }
 
   /** `restore` in the new VM from the file of the data; throws when it failed. */
