@@ -94,7 +94,7 @@ export async function replacementBlock(guard: Pick<VmReplacementGuard, 'status'>
 }
 
 export interface VmReplacementWindowDeps {
-  replacement: Pick<VmReplacement, 'run' | 'due' | 'lastCheck' | 'noteCheck' | 'pending' | 'targetRelease' | 'paths'>;
+  replacement: Pick<VmReplacement, 'run' | 'due' | 'lastCheck' | 'noteCheck' | 'pending' | 'vmExists' | 'targetRelease' | 'paths'>;
   logger: Logger;
   showLog: () => void;
   /** devspaces.cacheUpdateSchedule and the time zone of this computer (monitorSettings.forOpen). */
@@ -155,6 +155,8 @@ export class VmReplacementWindow {
         return;
       }
       if (!(await replacement.due())) return;
+      // A computer without the VM (for example with a remote host only) gets no files of the replacement.
+      if (!(await replacement.vmExists())) return;
       const now = this.now();
       const last = await replacement.lastCheck();
       // Before the first check, and after a clock that went back: the first time of the schedule from now on.

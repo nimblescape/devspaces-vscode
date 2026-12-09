@@ -807,6 +807,14 @@ describe('the setup and the removal of the distribution during the replacement o
     expect(pending.discard).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps the saved data when Remove the WSL Distribution finds no distribution and so asks no question', async () => {
+    registered('none');
+    const pending = guard('pending');
+    await commands({ replacement: pending }).remove();
+    expect(setup.removeLeftovers).toHaveBeenCalled();
+    expect(pending.discard).not.toHaveBeenCalled();
+  });
+
   it('keeps the saved data when the question of Remove Devspaces from This Computer named only the files of a setup', async () => {
     // The old distribution is gone while the saved data waits for the new one.
     registered('none');

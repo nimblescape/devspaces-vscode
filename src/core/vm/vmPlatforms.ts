@@ -10,9 +10,10 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { findExecutable } from '../docker/dockerCli';
-import { WSL_DISTRIBUTION, wslCommandArgs, wslEnv } from '../docker/dockerHost';
+import { WSL_DISTRIBUTION, wslCommandArgs, wslEnv, wslText } from '../docker/dockerHost';
 import { isWslSetupError, type WslImage, type WslSetup } from '../docker/wslSetup';
 import type { Logger, ProcessRunner, RunResult, StartedByteProcess } from '../ports';
+import { wslProcess } from '../relay/transport';
 import { limaEnv, limaSshArgs } from './limaInstance';
 import { limaDiskDownload, type LimaSetup } from './limaSetup';
 import type { LimaVm } from './limaVm';
@@ -163,16 +164,19 @@ export function wslReplacementPlatform(deps: WslReplacementPlatformDeps): VmPlat
     // `sure`: a distribution that cannot be told is no missing one.
     exists: async () => (await setup.registration(undefined, true)) === 'own',
     imageSize: async () => (await image())?.size,
-    run: (command, options) =>
-      runner.run(wsl(), wslCommandArgs(WSL_DISTRIBUTION, command), {
+    // An older wsl.exe writes its own messages in UTF-16 (wslText); the script writes ASCII.
+    run: async (command, options) => {
+      const result = await runner.run(wsl(), wslCommandArgs(WSL_DISTRIBUTION, command), {
         env: wslEnv(env),
         timeoutMs: options.timeoutMs,
         ...(options.input !== undefined ? { input: options.input } : {}),
         ...(options.signal !== undefined ? { signal: options.signal } : {}),
-      }),
+      });
+      return { ...result, stdout: wslText(result.stdout), stderr: wslText(result.stderr) };
+    },
     async startBytes(command): Promise<StartedByteProcess> {
       if (runner.startBytes === undefined) throw new Error('This runner cannot start a program with bytes.');
-      return runner.startBytes(wsl(), wslCommandArgs(WSL_DISTRIBUTION, command), { env: wslEnv(env) });
+      return wslProcess(await runner.startBytes(wsl(), wslCommandArgs(WSL_DISTRIBUTION, command), { env: wslEnv(env) }));
     },
     async download(onProgress, signal): Promise<void> {
       const file = await image();

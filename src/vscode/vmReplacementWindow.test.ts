@@ -29,6 +29,7 @@ const DATA = '/home/user/.nimblescape/devspaces/replacement/data.tar';
 
 let last: number | undefined;
 let due: boolean;
+let vmExists: boolean;
 let pending: ReplacementState | undefined;
 /** What the replacement gives: an outcome, or an error; `visible`: it shows its progress first. */
 let result: { outcome?: VmReplacementOutcome; error?: unknown; visible: boolean };
@@ -56,6 +57,7 @@ beforeEach(() => {
   resetFakeVscode();
   last = NOW - 61 * MINUTE;
   due = true;
+  vmExists = true;
   pending = undefined;
   result = { outcome: { kind: 'replaced', from: 13, to: 14 }, visible: true };
   afterReplaced = vi.fn(async () => undefined);
@@ -75,6 +77,7 @@ beforeEach(() => {
       last = at;
     }),
     pending: vi.fn(async () => pending),
+    vmExists: vi.fn(async () => vmExists),
     targetRelease: 14,
     paths: { folder: '', state: '', record: '', data: DATA, lock: '' },
   };
@@ -108,6 +111,14 @@ describe('VmReplacementWindow.tick', () => {
       await replacementWindow().tick();
       expect(replacement.noteCheck).toHaveBeenCalledWith(NOW);
     }
+    expect(replacement.run).not.toHaveBeenCalled();
+  });
+
+  it('writes nothing on a computer without the VM', async () => {
+    vmExists = false;
+    last = undefined;
+    await replacementWindow().tick();
+    expect(replacement.noteCheck).not.toHaveBeenCalled();
     expect(replacement.run).not.toHaveBeenCalled();
   });
 

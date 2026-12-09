@@ -385,7 +385,8 @@ export class WslSetupCommands {
           await this.deps.forgetHost(WSL_HOST).catch((error: unknown) => {
             this.deps.logger.warn(`${WSL_HOST} could not be removed from the list of Devspaces: ${errorMessage(error)}`);
           });
-          await this.removeGone(setup);
+          // No question came: the saved data of a replacement that waits for the new distribution stays.
+          await this.removeGone(setup, false);
           return true;
         });
         if (this.finished(cleaned)) this.inform(WslSetupTexts.notInstalled);
@@ -512,7 +513,7 @@ export class WslSetupCommands {
         withNotificationProgress({ title: WslSetupTexts.removing }, async () => {
           const registration = await this.removalCheck(setup);
           if (registration === 'foreign') return registration;
-          if (registration === 'none') await this.removeGone(setup);
+          if (registration === 'none') await this.removeGone(setup, true);
           else if (!(await this.unregister(setup))) this.deps.logger.warn(`The folder of the WSL distribution ${WSL_DISTRIBUTION} stays: ${folder}`);
           return 'removed' as const;
         }),
@@ -571,10 +572,13 @@ export class WslSetupCommands {
     return folderGone;
   }
 
-  /** The files of a setup of a distribution that is gone (WslSetup.removeLeftovers), and forgetDistribution. Under the lock. */
-  private async removeGone(setup: NonNullable<WslSetupCommandsDeps['setup']>): Promise<void> {
+  /**
+   * The files of a setup of a distribution that is gone (WslSetup.removeLeftovers), and forgetDistribution. Under the
+   * lock. `discard`: a question said that every devspace of the VM goes, so the saved data of a replacement goes too.
+   */
+  private async removeGone(setup: NonNullable<WslSetupCommandsDeps['setup']>, discard: boolean): Promise<void> {
     await setup.removeLeftovers();
-    await this.deps.replacement?.discard();
+    if (discard) await this.deps.replacement?.discard();
     await this.deps.forgetDistribution?.();
   }
 

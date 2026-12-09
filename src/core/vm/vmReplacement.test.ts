@@ -46,9 +46,13 @@ class FakeVm implements VmPlatform {
   calls: string[] = [];
   script: string | undefined;
   /** Changes the answer of `save`. */
-  save: 'ok' | 'busy' | 'exit' | 'badDigest' | 'stall' = 'ok';
-  /** Changes the answer of `restore`. */
-  restore: 'ok' | 'exit' | 'badFingerprint' = 'ok';
+  save: 'ok' | 'busy' | 'exit' | 'badDigest' | 'stall' | 'spawnError' = 'ok';
+  /** Changes the answer of `restore`; `lost`: it ends well in the VM, but the window gets no result. */
+  restore: 'ok' | 'exit' | 'badFingerprint' | 'lost' = 'ok';
+  /** The SHA-256 of the last restore that ended well (`restored` of `release`). */
+  restored: string | undefined;
+  /** Runs at the end of setUp (for example: another window takes the lock). */
+  onSetUp: (() => void) | undefined;
   failRemove: 'no' | 'stays' | 'gone' = 'no';
   /** `before`: no VM was created; `after`: the VM exists, but its Docker did not answer. */
   failSetUp: false | 'before' | 'after' = false;
@@ -83,7 +87,7 @@ class FakeVm implements VmPlatform {
     expect(command.slice(0, 2)).toEqual(['sh', VM_MOVE_SCRIPT_PATH]);
     const [mode, argument] = command.slice(2);
     this.calls.push(mode === 'check' ? `check ${argument}` : mode);
-    const line = `release=${this.release} target=${this.target ? 1 : 0} source=${this.source ?? '-'} empty=${this.holdsDevspaces ? 0 : 1}`;
+    const line = `release=${this.release} target=${this.target ? 1 : 0} source=${this.source ?? '-'} restored=${this.restored ?? '-'} empty=${this.holdsDevspaces ? 0 : 1}`;
     switch (mode) {
       case 'check':
         return ok(Number(argument) > this.release ? `${line} devspaces=${this.devspaces} bytes=${this.data.length}\n` : `${line}\n`);
@@ -142,11 +146,14 @@ class FakeVm implements VmPlatform {
     this.source = undefined;
     this.holdsDevspaces = false;
     this.teeFails = this.failTeeInNewVm;
+    this.restored = undefined;
     this.data = Buffer.from('the empty Docker data of a new VM');
+    this.onSetUp?.();
     if (this.failSetUp === 'after') throw new Error('Docker Engine in the new VM does not answer');
   }
 
   private saveProcess(token: string): StartedByteProcess {
+    if (this.save === 'spawnError') return spawnFailure();
     const data = this.data;
     const chunks = this.save === 'stall' ? [] : [data.subarray(0, 1000), data.subarray(1000, 20_000), data.subarray(20_000)];
     const result =
@@ -177,10 +184,27 @@ class FakeVm implements VmPlatform {
         this.holdsDevspaces = true;
         if (this.restore === 'badFingerprint') return { stderr: 'Docker lists other volumes\ndevspaces-move failed\n', exitCode: 1 };
         this.target = false;
+        this.restored = expected;
+        if (this.restore === 'lost') return { stderr: 'Connection to the VM closed.\n', exitCode: 255 };
         return { stderr: `devspaces-move restored ${expected} ${fingerprint} 3 2\n`, exitCode: 0 };
       },
     });
   }
+}
+
+/** A program that could not start: `exited` has the error, and its output never ends. */
+function spawnFailure(): StartedByteProcess {
+  return {
+    write: () => true,
+    onDrain: () => undefined,
+    end: () => undefined,
+    kill: () => undefined,
+    onStdout: () => undefined,
+    pauseStdout: () => undefined,
+    resumeStdout: () => undefined,
+    onStderr: () => undefined,
+    exited: Promise.resolve({ exitCode: null, error: new Error('spawn ssh EACCES') }),
+  };
 }
 
 /**
@@ -416,6 +440,15 @@ describe('VmReplacement.run', () => {
     expect(vm.present).toBe(true);
   });
 
+  it('keeps the old VM when the program of the save cannot start, and does not wait for its output', async () => {
+    vm.save = 'spawnError';
+    const error = await replacement().run(progress).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ saved: false });
+    expect((error as Error).message).toContain('EACCES');
+    expect(vm.present).toBe(true);
+    expect(readState()).toBeUndefined();
+  });
+
   it('does not stop a save that waits with lines "still working" (the lock of the package upgrade, Docker)', async () => {
     vm.saveBeats = 5;
     expect(await replacement({ stalledAfterMs: 80 }).run(progress)).toEqual({ kind: 'replaced', from: 13, to: 14 });
@@ -492,6 +525,28 @@ describe('VmReplacement.run', () => {
     vm.calls = [];
     expect(await replacement().run(progress)).toEqual({ kind: 'replaced', from: 13, to: 14 });
     expect(vm.calls).toEqual(['setUp', 'mark', 'restore']);
+  });
+
+  it('ends a replacement whose restore ended in the VM although its window did not see the end', async () => {
+    const before = vm.data;
+    vm.restore = 'lost';
+    const error = await replacement().run(progress).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ saved: true, notTarget: false });
+    vm.calls = [];
+    expect(await replacement().run(progress)).toEqual({ kind: 'replaced', from: 13, to: 14 });
+    expect(vm.calls).toEqual(['release']);
+    expect(vm.data.equals(before)).toBe(true);
+    expect(fs.existsSync(vmReplacementPaths(root).data)).toBe(false);
+    expect(readState()).toBeUndefined();
+  });
+
+  it('stops its part when another window took the lock, and leaves the saved data to that window', async () => {
+    vm.onSetUp = () => fs.writeFileSync(path.join(vmReplacementPaths(root).lock, 'owner'), 'the token of another window');
+    expect(await replacement().run(progress)).toEqual({ kind: 'busy' });
+    expect(vm.calls.at(-1)).toBe('mark');
+    expect(readState()).toMatchObject({ phase: 'saved', creating: true });
+    expect(readState()?.failures).toBeUndefined();
+    expect(fs.existsSync(vmReplacementPaths(root).data)).toBe(true);
   });
 
   it('removes a new VM whose setup did not end before its mark, and sets it up again at the next try', async () => {

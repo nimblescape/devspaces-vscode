@@ -394,8 +394,8 @@ export interface LinkUri {
  * example a link (WslSetupCommands.ensureDockerHost, LimaSetupCommands.ensureDockerHost; Controller.dockerForLink logs
  * it). `used`: Devspaces uses the VM now. `failed`: the setup, its check or the use of the VM showed an error message.
  * `cancelled`: the user cancelled the setup. `notUsed`: Devspaces does not use the VM for another reason with its own
- * message (a closed question, a setup in another window, an installation of WSL or QEMU that the setup started, or the
- * restart of Windows that the installation of WSL needs).
+ * message (a closed question, a setup in another window, an installation of WSL or QEMU that the setup started, the
+ * restart of Windows that the installation of WSL needs, or a replacement of the VM that runs or waits).
  * `unavailable`: this computer has no setup of the VM; nothing is shown.
  */
 export type VmForFlowResult = 'used' | 'failed' | 'cancelled' | 'notUsed' | 'unavailable';
