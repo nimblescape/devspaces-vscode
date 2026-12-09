@@ -27,10 +27,12 @@ import { errorMessage } from '../core/errors';
 import { Actions, dockerHostReason } from '../core/messages';
 import { isAbortError, type Logger } from '../core/ports';
 import type { LinkUri } from '../core/types';
+import type { VmReplacementGuard } from '../core/vm/vmReplacement';
 import { DockerSetupUiTexts } from './dockerSetup';
 import { showErrorMessage, showInformationMessage, showWarningMessage } from './notifications';
 import { ControllerTexts } from './controllerTexts';
 import { withNotificationProgress } from './progress';
+import { replacementBlock, VmReplacementTexts } from './vmReplacementWindow';
 
 /** The part of the bar of the setup that the download fills with its bytes, in percent. */
 const DOWNLOAD_PART = 70;
@@ -185,6 +187,11 @@ export interface WslSetupCommandsDeps {
    * integration with the default distribution of WSL when the distribution is that default (`isDefault`). Never rejects.
    */
   dockerDesktopIntegrates?: (isDefault: boolean) => Promise<boolean>;
+  /**
+   * The replacement of the VM (R-VM-007): no setup while it runs or waits with saved data, no removal while it runs;
+   * after a removal, its saved data goes too, because the question of the removal said that every devspace goes.
+   */
+  replacement?: VmReplacementGuard;
 }
 
 export class WslSetupCommands {
@@ -259,6 +266,7 @@ export class WslSetupCommands {
       this.inform(this.deps.isWindows ? WslSetupTexts.noLocalAppData : WslSetupTexts.notWindows);
       return false;
     }
+    if (await this.replacementBlocks('use')) return false;
     if (!this.start()) return false;
     try {
       const plan = await this.withProgress(WslSetupTexts.checking, async (signal): Promise<{ registration: 'own' } | { registration: 'foreign' } | { registration: 'none'; image: WslImage }> => {
@@ -353,6 +361,7 @@ export class WslSetupCommands {
       this.inform(this.deps.isWindows ? WslSetupTexts.noLocalAppData : WslSetupTexts.notWindows);
       return;
     }
+    if (await this.replacementBlocks('removal')) return;
     if (!this.start()) return;
     try {
       const registration = await this.withProgress(WslSetupTexts.checking, (signal) => this.removalCheck(setup, signal));
@@ -415,6 +424,8 @@ export class WslSetupCommands {
     const { setup, folder, logger } = this.deps;
     if (setup === undefined || folder === undefined) return undefined;
     if (this.running) return WslSetupTexts.busy;
+    const blocked = await replacementBlock(this.deps.replacement, 'removal');
+    if (blocked !== undefined) return VmReplacementTexts.blocked(blocked);
     this.running = true;
     try {
       const done = await setup.locked(async () => {
@@ -442,7 +453,10 @@ export class WslSetupCommands {
         return 'gone' as const;
       });
       if (done === undefined) return WslSetupTexts.busyElsewhere;
-      if (done.value === 'gone') this.deps.distributionGone?.();
+      if (done.value === 'gone') {
+        await this.deps.replacement?.discard();
+        this.deps.distributionGone?.();
+      }
       if (done.value === 'foreign') logger.info(`The WSL distribution ${WSL_DISTRIBUTION} was not set up by Devspaces; it is not removed.`);
       if (done.value === 'setUp') {
         logger.info(`The WSL distribution ${WSL_DISTRIBUTION} was set up after the question, so it stays.`);
@@ -474,6 +488,7 @@ export class WslSetupCommands {
       this.inform(this.deps.isWindows ? WslSetupTexts.noLocalAppData : WslSetupTexts.notWindows);
       return;
     }
+    if (await this.replacementBlocks('removal')) return;
     if (!this.start()) return;
     let removed = false;
     try {
@@ -543,6 +558,7 @@ export class WslSetupCommands {
   private async unregister(setup: NonNullable<WslSetupCommandsDeps['setup']>): Promise<boolean> {
     this.deps.beforeRemove?.();
     const folderGone = await setup.remove();
+    await this.deps.replacement?.discard();
     await this.deps.forgetDistribution?.();
     return folderGone;
   }
@@ -550,6 +566,7 @@ export class WslSetupCommands {
   /** The files of a setup of a distribution that is gone (WslSetup.removeLeftovers), and forgetDistribution. Under the lock. */
   private async removeGone(setup: NonNullable<WslSetupCommandsDeps['setup']>): Promise<void> {
     await setup.removeLeftovers();
+    await this.deps.replacement?.discard();
     await this.deps.forgetDistribution?.();
   }
 
@@ -579,6 +596,13 @@ export class WslSetupCommands {
    * False (with a message) while a setup or a removal runs in this window; else marks one as running. The work itself
    * runs with WslSetup.locked, for all windows.
    */
+  /** Whether the replacement of the VM stops the flow (replacementBlock), after its message. Never throws. */
+  private async replacementBlocks(flow: 'use' | 'removal'): Promise<boolean> {
+    const blocked = await replacementBlock(this.deps.replacement, flow);
+    if (blocked !== undefined) this.inform(VmReplacementTexts.blocked(blocked));
+    return blocked !== undefined;
+  }
+
   private start(): boolean {
     if (this.running) {
       this.inform(WslSetupTexts.busy);

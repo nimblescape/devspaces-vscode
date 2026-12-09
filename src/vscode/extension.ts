@@ -49,6 +49,9 @@ import { CONTAINER_LOGS_OFF } from '../core/relay/dockerPipeRules';
 import { presentLima } from '../core/vm/lima';
 import { LimaVm } from '../core/vm/limaVm';
 import { LimaSetup } from '../core/vm/limaSetup';
+import { VM_IMAGE_PIN } from '../core/vm/vmImage';
+import { limaReplacementPlatform, wslReplacementPlatform } from '../core/vm/vmPlatforms';
+import { VmReplacement } from '../core/vm/vmReplacement';
 import { freeSpace, limaVmState, wslVmState, type VmState } from '../core/vm/vmState';
 import { readContainerLog } from '../core/hosts/monitorLog';
 import { readWorkerLog } from '../core/hosts/workerLogRead';
@@ -148,6 +151,7 @@ import { RowColorDecorations } from './rowColors';
 import { WslSetupCommands } from './wslSetupCommands';
 import { LimaSetupCommands, LimaSetupTexts } from './limaSetupCommands';
 import { VmCommands } from './vmCommands';
+import { replacementBlock, VmReplacementWindow } from './vmReplacementWindow';
 import { RepositoryGroupsEditor } from './repositoryGroupsEditor';
 import { SessionCoordinator } from './sessionCoordinator';
 import {
@@ -1010,6 +1014,8 @@ async function activateExtension(
   // the removal and after a change of the schedule; the Docker context of the setting createDockerContext), and a read
   // in between takes the last answer (before the first one: it exists). A changed answer reads the Docker host again.
   let wslDistributionExists: boolean | undefined;
+  // The replacement of the VM (R-VM-007); set below with the setup of the VM.
+  let vmReplacement: VmReplacement | undefined;
   const wslDistributionKnown = (exists: boolean): void => {
     const before = wslDistributionExists !== false;
     wslDistributionExists = exists;
@@ -1017,6 +1023,9 @@ async function activateExtension(
     if (before !== exists) void targets.resolve();
   };
   ownVmExists = async (host) => {
+    // While its replacement runs, or waits with saved data, the VM is missing only for a while (R-VM-007): it stays the
+    // Docker host, and the sidebar shows no setup.
+    if ((host === LIMA_HOST || host === WSL_HOST) && vmReplacement !== undefined && (await vmReplacement.status()) !== 'none') return true;
     if (host === LIMA_HOST) return limaVm === undefined || (await limaVm.exists());
     if (host === WSL_HOST) return wslDistributionExists !== false;
     return true;
@@ -1351,6 +1360,22 @@ async function activateExtension(
       ? () => installOwnDockerCliWithProgress({ folder: paths.dockerCliDir, platform, arch: process.arch, logger, fallback: undefined, failed: OwnDockerCliTexts.failedForRemoteHost })
       : undefined,
   });
+  // The setup of the Lima VM of Devspaces (macOS and Linux).
+  const limaSetupCore = limaVm === undefined ? undefined : new LimaSetup({ vm: limaVm, runner, logger, platform, arch: vmArch, env, resources: vmWish, machine });
+  // The replacement of the VM by a new VM from a newer release of Debian (R-VM-007, src/core/vm/vmReplacement.ts), the
+  // same on every platform; only the management of the VM differs (src/core/vm/vmPlatforms.ts). Its files are in the
+  // folder of Devspaces outside of VS Code.
+  const vmPlatform =
+    limaVm !== undefined && limaSetupCore !== undefined
+      ? limaReplacementPlatform({ vm: limaVm, setup: limaSetupCore, runner, env, platform, arch: vmArch, logger })
+      : wslSetupCore !== undefined && wslFolder !== undefined
+        ? wslReplacementPlatform({ setup: wslSetupCore, runner, env, wslPath, folder: wslFolder, root: path.win32.dirname(wslFolder), logger })
+        : undefined;
+  const vmRoot = limaVm?.paths.root ?? (wslFolder !== undefined ? path.win32.dirname(wslFolder) : undefined);
+  vmReplacement =
+    vmPlatform === undefined || vmRoot === undefined
+      ? undefined
+      : new VmReplacement({ platform: vmPlatform, root: vmRoot, logger, pinVersion: VM_IMAGE_PIN.version, beforeRemove: () => closeVmConnections() });
   // "Set Up Docker for Devspaces in WSL…" and "Remove the WSL Distribution of Devspaces…" (Windows): after its setup,
   // the distribution is the Docker host of Devspaces.
   const wslSetup = new WslSetupCommands({
@@ -1384,13 +1409,14 @@ async function activateExtension(
       wslDistributionKnown(false);
       contextPipe?.stop();
     },
+    replacement: vmReplacement,
   });
   // "Set Up Docker for Devspaces in Its VM…" (macOS and Linux): after its setup, the Lima VM is the Docker host of
   // Devspaces.
-  const limaSetupCore = limaVm === undefined ? undefined : new LimaSetup({ vm: limaVm, runner, logger, platform, arch: vmArch, env, resources: vmWish, machine });
   const limaSetup = new LimaSetupCommands({
     setup: limaSetupCore,
     folder: limaVm?.paths.root,
+    replacement: vmReplacement,
     logger,
     showLog: () => logger.show(),
     useRemoteHost: () => remoteDocker.useRemoteHost(),
@@ -1709,7 +1735,32 @@ async function activateExtension(
       usagePages.vmChanged();
       reportPages.vmChanged();
     },
+    replacement: vmReplacement,
   });
+  // The replacement of the VM at the times of devspaces.cacheUpdateSchedule (R-VM-007): each window checks every 10
+  // minutes; one window at a time replaces the VM. After it, the Docker context of the setting createDockerContext and
+  // the scheduled task follow the new VM, and the view "Docker Hosts" and the pages read it again.
+  if (vmReplacement !== undefined && vmHost !== undefined) {
+    const replacementWindow = new VmReplacementWindow({
+      replacement: vmReplacement,
+      logger,
+      showLog: () => logger.show(),
+      schedule: () => monitorSettings.forOpen(vmHost),
+      afterReplaced: async () => {
+        if (vmHost === WSL_HOST) wslDistributionKnown(true);
+        background(syncVmDockerContext(false), 'update the Docker context of the VM of Devspaces');
+        background(updateVmTask(), 'update the scheduled task of the VM of Devspaces');
+      },
+      onDidChange: () => {
+        dockerHosts.invalidate(vmHost);
+        dockerHosts.changed();
+        usagePages.vmChanged();
+        reportPages.vmChanged();
+      },
+    });
+    context.subscriptions.push(replacementWindow);
+    replacementWindow.start();
+  }
   const controller = new Controller({
     logger,
     registry,
@@ -1784,6 +1835,8 @@ async function activateExtension(
     startDocker,
     // The removal mark of the engines, which a Start, a Rebuild and "Update All Images Now" of the user clear there.
     engineRecords,
+    // Start, Rebuild and "Update All Images Now" on the VM wait for the end of its replacement (R-VM-007).
+    vmReplacementBlock: (host) => (host === vmHost ? replacementBlock(vmReplacement, 'use') : Promise.resolve(undefined)),
     // "Remove Devspaces from This Docker Engine…": whether the engine answers (as for the background builds: Docker is
     // never started, a remote host gets the SSH check without questions first), the Docker CLI of the extension for the
     // inventory and the removal, the end of this window's worker there, and the ID of this computer.

@@ -93,10 +93,12 @@ import {
 } from './settings';
 import type { Sidebar } from './sidebar';
 import type { DevspaceStatusBar } from './statusBar';
+import type { VmReplacementStatus } from '../core/vm/vmReplacement';
 import { pickRepository, showSwitcher, SwitcherTexts } from './switcher';
 import { CoalescingTask, OperationGate } from './tasks';
 import { parseCommandArgument, repositoryTarget, sourceChoices, type CommandArgument } from './targets';
 import { TreeTexts, devspaceName, nonEmpty, recentDevspaces, repositoryRows, stateIcon } from './treeModel';
+import { VmReplacementTexts } from './vmReplacementWindow';
 import { opensNewWindow, type WindowRequest } from './windowChoice';
 
 /**
@@ -268,6 +270,12 @@ export interface ControllerDeps {
    * windows while it runs.
    */
   engineRecords?: Pick<DockerEngineRecords, 'setRemoved' | 'record' | 'removing' | 'startRemoval' | 'endRemoval' | 'clearRemoved'>;
+  /**
+   * The replacement of the VM of Devspaces (R-VM-007) on the Docker host `host`: `running` while a window replaces the
+   * VM, `pending` while its saved data waits for the new VM, else undefined (replacementBlock). A Start (also the reopen
+   * at the start of a window), a Rebuild and "Update All Images Now" there wait for its end. Default: none.
+   */
+  vmReplacementBlock?: (host: string) => Promise<Exclude<VmReplacementStatus, 'none'> | undefined>;
   /** "Remove Devspaces from This Docker Engine…" (removeFromDockerEngine). Without it, the command does nothing. */
   engineRemoval?: EngineRemovalDeps;
   /**
@@ -2850,6 +2858,8 @@ export class Controller implements vscode.Disposable {
       // A Start of the user clears the removal mark of the engine first (beforeUserFlow); the reopen at startup does
       // not. Refused while Devspaces is being removed from the engine (told).
       if (options.automatic !== true && !(await this.beforeUserFlow('Start', devspace))) return;
+      // The reopen at startup also waits for the replacement of the VM, where the devspace is.
+      if (options.automatic === true && (await this.refusedWhileVmReplaced('Start', await this.currentDockerHost()))) return;
       started = await this.operation(
         key,
         'Start',
@@ -4566,7 +4576,20 @@ export class Controller implements vscode.Disposable {
     if (this.refusedWhileRemoving(operation)) return false;
     const target = await this.operationTarget();
     if (target.kind === 'unsupported' || (devspace !== undefined && !isOnDockerHost(devspace, target.host))) return true;
+    if (await this.refusedWhileVmReplaced(operation, target.host)) return false;
     return this.clearRemovalMark(operation, target.host);
+  }
+
+  /**
+   * True, after a message, while the VM of Devspaces on `host` is being replaced by a new VM, or its saved data waits for
+   * the new VM (R-VM-007): the flow `operation` does not run. Never throws.
+   */
+  private async refusedWhileVmReplaced(operation: string, host: string): Promise<boolean> {
+    const blocked = await this.deps.vmReplacementBlock?.(host).catch(() => undefined);
+    if (blocked === undefined) return false;
+    this.logger.info(`${operation} did not run: the VM of Devspaces is being replaced by a new VM (${blocked}).`);
+    this.inform(VmReplacementTexts.blocked(blocked));
+    return true;
   }
 
   /**

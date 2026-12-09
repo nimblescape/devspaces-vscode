@@ -16,9 +16,11 @@ import { isAbortError, type Logger } from '../core/ports';
 import type { LinkUri } from '../core/types';
 import { LimaSetupError, type LimaSetup, type LimaSetupProblem, type LimaSetupStep } from '../core/vm/limaSetup';
 import { qemuInstallPlan, type QemuInstallInput } from '../core/vm/qemuInstall';
+import type { VmReplacementGuard } from '../core/vm/vmReplacement';
 import { showErrorMessage, showInformationMessage, showWarningMessage } from './notifications';
 import { ControllerTexts } from './controllerTexts';
 import { withNotificationProgress } from './progress';
+import { replacementBlock, VmReplacementTexts } from './vmReplacementWindow';
 
 /** The texts of the setup of the Lima VM. */
 export const LimaSetupTexts = {
@@ -153,6 +155,11 @@ export interface LimaSetupCommandsDeps {
   };
   /** For tests: the timing of the look for QEMU after its installation started. */
   qemuWatch?: { intervalMs: number; forMs: number };
+  /**
+   * The replacement of the VM (R-VM-007): no setup while it runs or waits with saved data, no removal while it runs;
+   * after a removal, its saved data goes too, because the question of the removal said that every devspace goes.
+   */
+  replacement?: VmReplacementGuard;
 }
 
 export class LimaSetupCommands {
@@ -200,6 +207,7 @@ export class LimaSetupCommands {
       this.inform(LimaSetupTexts.busy);
       return;
     }
+    if (await this.replacementBlocks('removal')) return;
     const answer = await showWarningMessage(LimaSetupTexts.confirmRemove, { modal: true, detail: LimaSetupTexts.confirmRemoveDetail(folder ?? '') }, LimaSetupTexts.remove);
     if (answer !== LimaSetupTexts.remove) return;
     this.running = true;
@@ -208,6 +216,7 @@ export class LimaSetupCommands {
         this.deps.beforeRemove?.();
         return setup.remove();
       });
+      await this.deps.replacement?.discard();
       // Also when the VM was gone already (removed by hand): the host leaves the list.
       const forgotten = await (this.deps.forgetHost?.(LIMA_HOST) ?? Promise.resolve(false)).catch((error: unknown) => ({ error }));
       await this.deps.afterRemove?.();
@@ -238,10 +247,13 @@ export class LimaSetupCommands {
     const { setup, logger } = this.deps;
     if (setup === undefined) return undefined;
     if (this.running) return LimaSetupTexts.busy;
+    const blocked = await replacementBlock(this.deps.replacement, 'removal');
+    if (blocked !== undefined) return VmReplacementTexts.blocked(blocked);
     this.running = true;
     try {
       if (!onlyLeftovers) this.deps.beforeRemove?.();
       if ((await setup.remove(onlyLeftovers)) === 'setUp') return ControllerTexts.computerVmSetUpMeanwhile;
+      await this.deps.replacement?.discard();
       await (this.deps.forgetHost?.(LIMA_HOST) ?? Promise.resolve(false)).catch((error: unknown) => {
         // The VM is gone; the list of Devspaces in the storage of VS Code goes with the extension.
         logger.warn(`${LIMA_HOST} could not be removed from the list of Devspaces: ${errorMessage(error)}`);
@@ -269,12 +281,14 @@ export class LimaSetupCommands {
       this.inform(LimaSetupTexts.busy);
       return;
     }
+    if (await this.replacementBlocks('removal')) return;
     this.running = true;
     try {
       await withNotificationProgress({ title: LimaSetupTexts.removing }, async () => {
         this.deps.beforeRemove?.();
         await setup.remove();
       });
+      await this.deps.replacement?.discard();
       logger.info(LimaSetupTexts.removedToSetUpAgain);
       await this.deps.afterRemove?.();
     } catch (error) {
@@ -296,6 +310,7 @@ export class LimaSetupCommands {
       this.inform(LimaSetupTexts.busy);
       return false;
     }
+    if (await this.replacementBlocks('use')) return false;
     this.running = true;
     try {
       const blocked = setup.precondition();
@@ -316,6 +331,13 @@ export class LimaSetupCommands {
     } finally {
       this.running = false;
     }
+  }
+
+  /** Whether the replacement of the VM stops the flow (replacementBlock), after its message. Never throws. */
+  private async replacementBlocks(flow: 'use' | 'removal'): Promise<boolean> {
+    const blocked = await replacementBlock(this.deps.replacement, flow);
+    if (blocked !== undefined) this.inform(VmReplacementTexts.blocked(blocked));
+    return blocked !== undefined;
   }
 
   /**

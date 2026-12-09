@@ -26,6 +26,7 @@ import { LockTimeoutError, lockTakeoverFolder, withLockFolder, type LockTimings 
 import { errorCode, pathState, retryTransient } from './storage/paths';
 import { dockerConfigDir, removeDockerContextFiles } from './vm/dockerContext';
 import { LIMA_INSTANCE, LIMA_SETUP_LOCK_TIMINGS, limaPaths, limaSetupLockFolder } from './vm/limaInstance';
+import { replacementKeepsFolder } from './vm/vmReplacement';
 import { VmTask, vmTaskDefinitionFiles, vmTaskPaths } from './vm/vmTask';
 
 /** The file name extension of the virtual disk of a WSL distribution. */
@@ -246,7 +247,8 @@ async function removeDevspacesFolder(deps: DevspacesFilesDeps): Promise<string |
     await withLockFolder(
       folder.lock,
       async () => {
-        const reason = await folder.staysBecause();
+        // Also the saved data of a replacement of the VM that waits for its new VM (R-VM-007).
+        const reason = (await folder.staysBecause()) ?? (await replacementKeepsFolder(folder.root));
         if (reason !== undefined) {
           stays = `${reason}, so the folder ${folder.root} stays. The user guide says how to delete it (Uninstall).`;
           logger.info(stays);
