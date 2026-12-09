@@ -1019,9 +1019,10 @@ export class VmReplacement implements VmReplacementGuard {
           throw new UnclearNameError(`${why}; Devspaces tries again.`, this.paths.data);
         }
       }
-      if (state.unclear !== undefined) {
-        // The name is clear now: a later unclear one counts from the start (also written with the next state).
-        state = { ...state, unclear: undefined };
+      if (state.unclear !== undefined || state.keepFailures !== undefined) {
+        // The name is clear now, and the data may go into the VM: a later unclear name, or a later failed move of the data,
+        // counts from the start (also written with the next state).
+        state = { ...state, unclear: undefined, keepFailures: undefined };
         await this.ensureHeld();
         await this.writeState(state).catch((writeError: unknown) => logger.warn(`The state of the replacement could not be written: ${errorMessage(writeError)}`));
       }
@@ -1051,6 +1052,8 @@ export class VmReplacement implements VmReplacementGuard {
         const kept = await this.keep(failed);
         // Kept: the replacement has ended.
         if (kept.notTarget) throw kept;
+        // The retries of the move can take minutes: a window that lost the lock meanwhile writes no state.
+        if (!(await this.isHeld(true))) throw new LockLostError();
         failed = kept;
         // Not moved (a virus scanner holds it): no VM changes, so the next tries keep it again, quietly, and only from
         // the MAX_AUTOMATIC_TRIES-th on it counts as a failed try with its message.

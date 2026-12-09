@@ -75,12 +75,12 @@ export const VmReplacementTexts = {
     `The VM of Devspaces could not be replaced by a new VM${to === undefined ? '' : ` with Debian ${to}`}. It stays as it is, with all your devspaces. Devspaces tries again at the next time of the update schedule.`,
   notFinished: (file: string, again: boolean) =>
     `The new VM of Devspaces could not get the data of the old VM. Your devspaces, images and volumes are saved in ${file}. ${again ? 'Devspaces tries again in 10 minutes.' : 'Devspaces does not try again by itself.'}`,
-  /** `reason`: the message of the error (for example a VM that was set up while the replacement waited). */
   /** `reason`: the message of the error (why the data cannot go into the VM, and why it could not be moved). */
   notKept: (file: string, reason: string) =>
     `Devspaces cannot put the saved data of the old VM into the VM of Devspaces. ${reason} The data stays in ${file}, and Try Again moves it to a file of its own.`,
   unreadable: (file: string) =>
     `Devspaces cannot read the state of the replacement of its VM now, so it changed nothing. The saved data of your devspaces stays in ${file}. Try Again goes on with it; the log shows why the state cannot be read.`,
+  /** `reason`: the message of the error (for example a VM that was set up while the replacement waited). */
   notTarget: (file: string, reason: string) =>
     `Devspaces did not put the saved data of the old VM into the VM of Devspaces, and the replacement has ended. ${reason} The data stays in ${file}.`,
   devspacesRun: 'A devspace runs in the VM of Devspaces, so Devspaces replaces the VM at a later time of the update schedule.',
@@ -137,6 +137,8 @@ export class VmReplacementWindow {
   private readonly abort = new AbortController();
   /** The message that the replacement does not go on by itself was shown in this window. */
   private stopShown = false;
+  /** The failed runs of this window with saved data that waits (shown with their message), until the data is gone. */
+  private failedRuns = 0;
   /** The last run waited for the Monitor: the next check tries again, without a new time of the schedule. */
   private retrySoon = false;
   /** When the run for a file of the state that cannot be read or is damaged last ran in this window (then once an hour). */
@@ -168,14 +170,20 @@ export class VmReplacementWindow {
     try {
       const pending = await replacement.pending();
       if (pending !== undefined) {
-        if ((pending.failures ?? 0) < MAX_AUTOMATIC_TRIES) return await this.run('pending');
+        // Also the failed runs of this window: when the state cannot be written, its count of failures stays.
+        if ((pending.failures ?? 0) < MAX_AUTOMATIC_TRIES && this.failedRuns < MAX_AUTOMATIC_TRIES) return await this.run('pending');
         if (!this.stopShown) {
           this.stopShown = true;
-          this.showNotFinished(new VmReplacementError(true, 'The replacement of the VM waits for Try Again.', replacement.paths.data), false);
+          const error =
+            (pending.keepFailures ?? 0) >= MAX_AUTOMATIC_TRIES
+              ? new NotKeptError('A VM that Devspaces did not set up for the replacement has its name, and the saved data could not be moved to a file of its own.', replacement.paths.data)
+              : new VmReplacementError(true, 'The replacement of the VM waits for Try Again.', replacement.paths.data);
+          this.showNotFinished(error, false);
         }
         return;
       }
       this.stopShown = false;
+      this.failedRuns = 0;
       // A file of the state that cannot be read or is damaged, next to the saved data: one run in this window each hour,
       // which keeps the data of a damaged state, or shows the error of an unreadable one with Try Again.
       if ((await replacement.status()) === 'pending') {
@@ -256,8 +264,9 @@ export class VmReplacementWindow {
       if (!visible && reason !== 'user' && !(error instanceof VmReplacementError && error.saved)) return;
       if (reason !== 'user' && error instanceof VmReplacementError && error.quiet) return;
       if (error instanceof VmReplacementError && error.saved) {
+        this.failedRuns += 1;
         const pending = await replacement.pending().catch(() => undefined);
-        this.showNotFinished(error, (pending?.failures ?? MAX_AUTOMATIC_TRIES) < MAX_AUTOMATIC_TRIES);
+        this.showNotFinished(error, (pending?.failures ?? MAX_AUTOMATIC_TRIES) < MAX_AUTOMATIC_TRIES && this.failedRuns < MAX_AUTOMATIC_TRIES);
       } else {
         this.show('warning', VmReplacementTexts.notReplaced(replacement.targetRelease), [Actions.showDetails]);
       }
@@ -270,6 +279,7 @@ export class VmReplacementWindow {
     switch (outcome.kind) {
       case 'replaced':
         this.stopShown = false;
+        this.failedRuns = 0;
         await this.deps.afterReplaced();
         this.show('info', VmReplacementTexts.replaced(outcome.from, outcome.to), []);
         return;

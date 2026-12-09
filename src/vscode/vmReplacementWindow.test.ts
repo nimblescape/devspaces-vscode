@@ -10,7 +10,7 @@ vi.mock('vscode', async () => (await import('./testing/fakeVscode')).fakeVscode)
 
 import { Actions } from '../core/messages';
 import { silentLogger } from '../core/ports';
-import { NotKeptError, VmReplacementError, type ReplacementProgress, type ReplacementState, type VmReplacementOutcome, type VmReplacementStatus } from '../core/vm/vmReplacement';
+import { MAX_AUTOMATIC_TRIES, NotKeptError, VmReplacementError, type ReplacementProgress, type ReplacementState, type VmReplacementOutcome, type VmReplacementStatus } from '../core/vm/vmReplacement';
 import { fakeVscode, resetFakeVscode } from './testing/fakeVscode';
 import {
   replacementBlock,
@@ -197,6 +197,15 @@ describe('VmReplacementWindow.tick', () => {
     expect(replacement.run).not.toHaveBeenCalled();
     expect(window.showErrorMessage).toHaveBeenCalledTimes(1);
     expect(window.showErrorMessage).toHaveBeenCalledWith(VmReplacementTexts.notFinished(DATA, false), Actions.tryAgain, Actions.showDetails);
+  });
+
+  it('stops its automatic tries after its own failed runs, also when the count of failures cannot be written', async () => {
+    pending = { phase: 'saved', from: 13, to: 14, version: 'v', startedAt: 1, failures: 0 };
+    result = { error: new VmReplacementError(true, 'the restore failed', DATA), visible: true };
+    const checking = replacementWindow();
+    for (let tick = 0; tick < MAX_AUTOMATIC_TRIES + 2; tick++) await checking.tick();
+    expect(replacement.run).toHaveBeenCalledTimes(MAX_AUTOMATIC_TRIES);
+    expect(window.showErrorMessage).toHaveBeenLastCalledWith(VmReplacementTexts.notFinished(DATA, false), Actions.tryAgain, Actions.showDetails);
   });
 
   it('warns without the free space, with the sizes', async () => {
