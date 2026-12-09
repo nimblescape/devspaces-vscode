@@ -580,9 +580,18 @@ export class VmReplacementError extends Error {
     readonly file?: string,
     /** The VM of the new release has no mark of the replacement: a setup of the user made it, so its data stays. */
     readonly notTarget = false,
+    /** The file of the state cannot be read now: nothing changed. */
+    readonly unreadable = false,
   ) {
     super(message);
     this.name = 'VmReplacementError';
+  }
+}
+
+/** Something unclear has the name of the VM (VmPlatform.occupied): a try that is no failure of the replacement. */
+class UnclearNameError extends VmReplacementError {
+  constructor(message: string, file: string) {
+    super(true, message, file);
   }
 }
 
@@ -797,7 +806,7 @@ export class VmReplacement implements VmReplacementGuard {
     const file = await readStateFile(this.paths.state);
     if (file.kind === 'unreadable' && (await exists(this.paths.data))) {
       // Nothing is changed: the data stays for Try Again of the message (or for the next window).
-      throw new VmReplacementError(true, `The state of the replacement of the VM (${this.paths.state}) cannot be read: ${errorMessage(file.error)}`, this.paths.data);
+      throw new VmReplacementError(true, `The state of the replacement of the VM (${this.paths.state}) cannot be read: ${errorMessage(file.error)}`, this.paths.data, false, true);
     }
     if (file.kind === 'damaged' && (await exists(this.paths.data))) {
       // Without its SHA-256, the data cannot go into a VM: it is kept, and the replacement ends. A VM that is there gets
@@ -991,9 +1000,11 @@ export class VmReplacement implements VmReplacementGuard {
           // the flows of Devspaces are free again.
           const unclear = (state.unclear ?? 0) + 1;
           if (unclear >= MAX_AUTOMATIC_TRIES) throw new VmReplacementError(true, `${why}.`, this.paths.data, true);
-          state = { ...state, unclear };
-          throw new Error(`${why}; Devspaces tries again.`);
+          await this.writeState({ ...state, unclear });
+          throw new UnclearNameError(`${why}; Devspaces tries again.`, this.paths.data);
         }
+        // It ended: a later one counts from the start.
+        if (state.unclear !== undefined) state = { ...state, unclear: undefined };
       }
       if (!(await platform.exists())) {
         report({ kind: 'create' });
@@ -1010,6 +1021,8 @@ export class VmReplacement implements VmReplacementGuard {
       await this.ensureHeld();
     } catch (error) {
       if (error instanceof LockLostError) throw error;
+      // Its own count is written: it is no failure of the replacement, so the automatic tries go on until it keeps the data.
+      if (error instanceof UnclearNameError) throw error;
       if (error instanceof VmReplacementError && error.notTarget) throw await this.keep(error);
       if (error instanceof VmReplacementError && !error.saved) throw error;
       const failures = (state.failures ?? 0) + 1;
@@ -1049,12 +1062,14 @@ export class VmReplacement implements VmReplacementGuard {
     const { logger } = this.deps;
     const kept = keptFile(this.paths.folder, this.now());
     try {
-      await fs.promises.rename(this.paths.data, kept);
-      await fs.promises.rm(this.paths.state, { force: true });
+      await retryTransient(() => fs.promises.rename(this.paths.data, kept));
     } catch (renameError) {
+      // Not kept: the state stays, and the replacement is still pending (Try Again, or the next check, keeps it).
       logger.warn(`The saved data in ${this.paths.data} could not be kept as ${kept}: ${errorMessage(renameError)}`);
-      return error;
+      return new VmReplacementError(true, `${error.message} The saved data could not be moved to a file of its own: ${errorMessage(renameError)}`, this.paths.data);
     }
+    // A state without its data ends at the next run, and the flows do not wait for it (status).
+    await retryTransient(() => fs.promises.rm(this.paths.state, { force: true })).catch((rmError: unknown) => logger.warn(`The file ${this.paths.state} could not be removed: ${errorMessage(rmError)}`));
     logger.warn(`${error.message} Devspaces does not put the saved data into it; the data of the old VM stays in ${kept}.`);
     return new VmReplacementError(true, error.message, kept, true);
   }

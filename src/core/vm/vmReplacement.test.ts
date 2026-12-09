@@ -657,17 +657,59 @@ describe('VmReplacement.run', () => {
     vm.calls = [];
     // As a distribution that WSL lists without its entry in the registry.
     vm.foreign = 'unclear';
-    // Its own count: the failure of the setup before does not shorten the tries.
+    // Its own count, and no failure: the automatic tries go on until it keeps the data.
     for (let unclear = 1; unclear < MAX_AUTOMATIC_TRIES; unclear++) {
       const error = await replacement().run(progress).catch((caught: unknown) => caught);
       expect(error).toMatchObject({ saved: true, notTarget: false });
-      expect(readState()).toMatchObject({ unclear, failures: unclear + 1 });
+      expect(readState()).toMatchObject({ unclear, failures: 1 });
     }
     const error = await replacement().run(progress).catch((caught: unknown) => caught);
     expect(error).toMatchObject({ saved: true, notTarget: true });
     expect(fs.readdirSync(paths.folder).filter((name) => name.startsWith('kept-'))).toHaveLength(1);
     expect(readState()).toBeUndefined();
     expect(vm.calls).not.toContain('setUp');
+  });
+
+  it('forgets the unclear tries when the name is free again', async () => {
+    vm.failSetUp = 'before';
+    await replacement()
+      .run(progress)
+      .catch(() => undefined);
+    vm.failSetUp = false;
+    vm.foreign = 'unclear';
+    await replacement()
+      .run(progress)
+      .catch(() => undefined);
+    expect(readState()).toMatchObject({ unclear: 1 });
+    vm.foreign = 'no';
+    vm.failSetUp = 'after';
+    await replacement()
+      .run(progress)
+      .catch(() => undefined);
+    expect(readState()?.unclear).toBeUndefined();
+  });
+
+  it('stays pending when the saved data cannot be moved to a file of its own, so that a later try keeps it', async () => {
+    const paths = vmReplacementPaths(root);
+    fs.mkdirSync(paths.folder, { recursive: true });
+    fs.writeFileSync(paths.data, 'saved');
+    fs.writeFileSync(paths.state, JSON.stringify({ phase: 'saved', from: 13, to: 14, version: 'v', startedAt: 1, bytes: 5, sha256: sha256(Buffer.from('saved')), fingerprint: FINGERPRINT }));
+    vm.release = 14;
+    const rename = fs.promises.rename.bind(fs.promises);
+    const spy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (from === paths.data) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+      return rename(from, to);
+    });
+    try {
+      const error = await replacement().run(progress).catch((caught: unknown) => caught);
+      expect(error).toMatchObject({ saved: true, notTarget: false, file: paths.data });
+      expect(await replacement().status()).toBe('pending');
+    } finally {
+      spy.mockRestore();
+    }
+    const error = await replacement().run(progress).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ saved: true, notTarget: true });
+    expect(await replacement().status()).toBe('none');
   });
 
   it('removes the saved data that a finished replacement could not remove, at the next run', async () => {

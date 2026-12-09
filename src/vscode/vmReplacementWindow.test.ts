@@ -152,12 +152,17 @@ describe('VmReplacementWindow.tick', () => {
   it('runs once in a window while a file of the state is there that cannot be read, and shows its error with Try Again', async () => {
     status = 'pending';
     due = false;
-    result = { error: new VmReplacementError(true, 'The state cannot be read: EACCES', DATA), visible: false };
+    result = { error: new VmReplacementError(true, 'The state cannot be read: EACCES', DATA, false, true), visible: false };
     const checking = replacementWindow();
     await checking.tick();
     await checking.tick();
     expect(replacement.run).toHaveBeenCalledTimes(1);
     expect(replacement.noteCheck).not.toHaveBeenCalled();
+    expect(window.showErrorMessage).toHaveBeenCalledWith(VmReplacementTexts.unreadable(DATA), Actions.tryAgain, Actions.showDetails);
+    // Later, saved data that waits for Try Again after the automatic tries still gets its message.
+    status = 'none';
+    pending = { phase: 'saved', from: 13, to: 14, version: 'v', startedAt: 1, failures: 3 };
+    await checking.tick();
     expect(window.showErrorMessage).toHaveBeenCalledWith(VmReplacementTexts.notFinished(DATA, false), Actions.tryAgain, Actions.showDetails);
   });
 

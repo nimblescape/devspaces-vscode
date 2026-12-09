@@ -73,6 +73,8 @@ export const VmReplacementTexts = {
   notFinished: (file: string, again: boolean) =>
     `The new VM of Devspaces could not get the data of the old VM. Your devspaces, images and volumes are saved in ${file}. ${again ? 'Devspaces tries again in 10 minutes.' : 'Devspaces does not try again by itself.'}`,
   /** `reason`: the message of the error (for example a VM that was set up while the replacement waited). */
+  unreadable: (file: string) =>
+    `Devspaces cannot read the state of the replacement of its VM now, so it changed nothing. The saved data of your devspaces stays in ${file}. Try Again goes on with it; the log shows why the state cannot be read.`,
   notTarget: (file: string, reason: string) =>
     `Devspaces did not put the saved data of the old VM into the VM of Devspaces, and the replacement has ended. ${reason} The data stays in ${file}.`,
   devspacesRun: 'A devspace runs in the VM of Devspaces, so Devspaces replaces the VM at a later time of the update schedule.',
@@ -131,6 +133,8 @@ export class VmReplacementWindow {
   private stopShown = false;
   /** The last run waited for the Monitor: the next check tries again, without a new time of the schedule. */
   private retrySoon = false;
+  /** The run for a file of the state that cannot be read or is damaged ran in this window (once, then Try Again). */
+  private unreadableRun = false;
   /** Until this time, the VM counts as missing (VM_REPLACEMENT_NO_VM_MS after the last answer that it does not exist). */
   private noVmUntil = 0;
 
@@ -165,13 +169,15 @@ export class VmReplacementWindow {
         }
         return;
       }
+      this.stopShown = false;
       // A file of the state that cannot be read or is damaged, next to the saved data: one run in this window, which keeps
       // the data of a damaged state, or shows the error of an unreadable one with Try Again.
       if ((await replacement.status()) === 'pending') {
-        if (this.stopShown) return;
-        this.stopShown = true;
+        if (this.unreadableRun) return;
+        this.unreadableRun = true;
         return await this.run('pending');
       }
+      this.unreadableRun = false;
       if (!(await replacement.due())) return;
       const now = this.now();
       // A computer without the VM (for example with a remote host only) gets no files of the replacement. A VM that the
@@ -285,7 +291,7 @@ export class VmReplacementWindow {
   /** The error of a replacement whose data waits for the new VM, with Try Again. */
   private showNotFinished(error: VmReplacementError, again: boolean): void {
     const file = error.file ?? '';
-    const text = error.notTarget ? VmReplacementTexts.notTarget(file, error.message) : VmReplacementTexts.notFinished(file, again);
+    const text = error.notTarget ? VmReplacementTexts.notTarget(file, error.message) : error.unreadable ? VmReplacementTexts.unreadable(file) : VmReplacementTexts.notFinished(file, again);
     this.show('error', text, error.notTarget ? [Actions.showDetails] : [Actions.tryAgain, Actions.showDetails]);
   }
 
