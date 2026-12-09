@@ -181,9 +181,9 @@ describe('Docker for a flow on Windows without Docker', () => {
     expect(setup.setUp).not.toHaveBeenCalled();
     expect(setup.locked).toHaveBeenCalledTimes(1);
     expect(useHost.mock.calls).toEqual([[WSL_HOST]]);
-    // useHost shows its own problem.
+    // useHost shows its own problem, so the link says that the use failed.
     useHost.mockResolvedValue(false);
-    expect(await commands().ensureDockerHost()).toBe('notUsed');
+    expect(await commands().ensureDockerHost()).toBe('failed');
     // Removed in another window after the check: nothing is used, and the message says so.
     useHost.mockClear();
     setup.registration.mockResolvedValueOnce('own').mockResolvedValueOnce('none');
@@ -226,16 +226,17 @@ describe('Docker for a flow on Windows without Docker', () => {
     expect(await commands({ restartPending: async () => true, wslInstallDone }).ensureDockerHost(LINK)).toBe('used');
     expect(setup.setUp).toHaveBeenCalledTimes(1);
     expect(wslInstallDone).toHaveBeenCalledTimes(1);
-    // Not used: the record stays.
+    // Not used (useHost showed its problem): the record stays.
     wslInstallDone.mockClear();
     useHost.mockResolvedValue(false);
-    expect(await commands({ restartPending: async () => true, wslInstallDone }).ensureDockerHost(LINK)).toBe('notUsed');
+    expect(await commands({ restartPending: async () => true, wslInstallDone }).ensureDockerHost(LINK)).toBe('failed');
     expect(wslInstallDone).not.toHaveBeenCalled();
+    expect(window.showInformationMessage).toHaveBeenCalledWith(WslSetupTexts.readyNotUsed);
   });
 
   it('says why WSL 2 cannot start its virtual machine, with Show details, before any download', async () => {
     setup.checkVirtualMachine.mockRejectedValue(new WslSetupError('vmUnavailable', 'wsl.exe --status says that WSL 2 cannot start'));
-    expect(await commands().ensureDockerHost()).toBe('notUsed');
+    expect(await commands().ensureDockerHost()).toBe('failed');
     expect(setup.image).not.toHaveBeenCalled();
     expect(window.showErrorMessage).toHaveBeenCalledWith(WslSetupTexts.problem('vmUnavailable'), Actions.showDetails);
     expect(WslSetupTexts.problem('vmUnavailable')).toContain('When WSL was installed just now, restart Windows.');
@@ -252,6 +253,29 @@ describe('Docker for a flow on Windows without Docker', () => {
     useHost.mockClear();
     expect(await commands().ensureDockerHost()).toBe('notUsed');
     expect(useHost).not.toHaveBeenCalled();
+    // Use It, and useHost shows its problem.
+    window.showInformationMessage.mockResolvedValueOnce(WslSetupTexts.useIt);
+    useHost.mockResolvedValue(false);
+    expect(await commands().ensureDockerHost()).toBe('failed');
+    expect(useHost.mock.calls).toEqual([[WSL_HOST]]);
+  });
+
+  // The link says why it opened nothing (Controller.dockerForLink): a setup that showed an error is `failed`, a cancel
+  // is `cancelled`, not the `notUsed` of a closed question. Mutation: the result `notUsed` after an error fails it.
+  it('is failed after a setup that showed its error, and cancelled after a cancel', async () => {
+    setup.setUp.mockRejectedValueOnce(new WslSetupError('dockerNotRunning', 'Docker does not answer at the first start.'));
+    expect(await commands().ensureDockerHost(LINK)).toBe('failed');
+    expect(window.showErrorMessage).toHaveBeenCalledWith(WslSetupTexts.problem('dockerNotRunning'), Actions.showDetails);
+    expect(useHost).not.toHaveBeenCalled();
+    window.showErrorMessage.mockClear();
+    setup.setUp.mockRejectedValueOnce(abortError());
+    expect(await commands().ensureDockerHost(LINK)).toBe('cancelled');
+    expect(window.showErrorMessage).not.toHaveBeenCalled();
+    expect(logger.info).toHaveBeenCalledWith('The setup of the WSL distribution of Devspaces was cancelled.');
+    // An error that is not of the setup.
+    setup.image.mockRejectedValueOnce(new Error('unexpected'));
+    expect(await commands().ensureDockerHost(LINK)).toBe('failed');
+    expect(window.showErrorMessage).toHaveBeenCalledWith(WslSetupTexts.failed, Actions.showDetails);
   });
 
   it('is unavailable without the WSL setup of this computer (not Windows, or no LOCALAPPDATA), and shows nothing', async () => {

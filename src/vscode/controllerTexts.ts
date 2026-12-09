@@ -5,6 +5,7 @@
 // User-visible texts of the controller that messages.ts lacks (plain language); to be moved there.
 // No `vscode` import.
 import { listSome } from '../core/messages';
+import type { VmForFlowResult } from '../core/types';
 
 export const ControllerTexts = {
   // A row of the view Docker Hosts asked for an action while the setting devspaces.dockerHostsActions is Disabled.
@@ -271,6 +272,28 @@ export const ControllerTexts = {
       ? `Devspaces cannot open this course link for your GitHub accounts ${listSome(logins)}: with your logins, the names of the repositories are longer than GitHub allows.`
       : `Devspaces cannot open this course link for your GitHub account ${logins.join('')}: with your login, the name of the repository is longer than GitHub allows.`,
   linkRepositoryUnknown: (repository: string) => `GitHub could not be asked for the repository ${repository}. Open the link again later.`,
+  /**
+   * The log line of a link (`link`), or of the setup after the restart of Windows, that needed the VM of Devspaces
+   * (`vm`: its name in the text) after the result of its setup (Controller.dockerForLink); none when this computer has no
+   * setup of the VM. A failed setup has shown its error just before.
+   */
+  vmForFlowLog: (result: VmForFlowResult, vm: string, link: boolean): string | undefined => {
+    const what = link ? 'The link' : 'The setup after the restart of Windows';
+    switch (result) {
+      case 'used':
+        return `${what} goes on with Docker in ${vm}.`;
+      case 'failed':
+        return link
+          ? `The link opened nothing, because Docker in ${vm} could not be set up or used. The message above says why. Open the link again when the problem is solved.`
+          : `The setup after the restart of Windows stopped, because Docker in ${vm} could not be set up or used. The message above says why. Set up Docker for Devspaces again when the problem is solved.`;
+      case 'cancelled':
+        return link ? `The link opened nothing, because the setup of Docker in ${vm} was cancelled.` : 'The setup after the restart of Windows was cancelled.';
+      case 'notUsed':
+        return `${what} opened nothing now: Devspaces does not use ${vm}, and this computer has no Docker.`;
+      case 'unavailable':
+        return undefined;
+    }
+  },
   /** The modal question before a link creates a devspace of the account or of one of its organizations (button Open). */
   linkStartConfirm: (repository: string) =>
     `Open ${repository} from a link? Devspaces creates a devspace for it: it clones the repository and runs code from it (Dockerfile, Features, and commands) on your Docker engine.`,
