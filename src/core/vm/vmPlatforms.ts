@@ -176,7 +176,7 @@ export function wslReplacementPlatform(deps: WslReplacementPlatformDeps): VmPlat
     },
     async startBytes(command): Promise<StartedByteProcess> {
       if (runner.startBytes === undefined) throw new Error('This runner cannot start a program with bytes.');
-      return wslProcess(await runner.startBytes(wsl(), wslCommandArgs(WSL_DISTRIBUTION, command), { env: wslEnv(env) }));
+      return wslProcess(runner.startBytes(wsl(), wslCommandArgs(WSL_DISTRIBUTION, command), { env: wslEnv(env) }));
     },
     async download(onProgress, signal): Promise<void> {
       const file = await image();
