@@ -15,6 +15,7 @@ import { fakeVscode, resetFakeVscode } from './testing/fakeVscode';
 import {
   replacementBlock,
   VM_REPLACEMENT_FIRST_TICK_MS,
+  VM_REPLACEMENT_NO_VM_MS,
   VM_REPLACEMENT_PENDING_TICK_MS,
   VM_REPLACEMENT_TICK_MS,
   VmReplacementTexts,
@@ -38,7 +39,7 @@ let afterReplaced: Mock<() => Promise<void>>;
 let onDidChange: Mock<() => void>;
 let showLog: Mock<() => void>;
 
-function replacementWindow(): VmReplacementWindow {
+function replacementWindow(now: () => number = () => NOW): VmReplacementWindow {
   return new VmReplacementWindow({
     replacement,
     logger: silentLogger,
@@ -46,7 +47,7 @@ function replacementWindow(): VmReplacementWindow {
     schedule: async () => ({ schedule: 60, timeZone: 'UTC' }),
     afterReplaced,
     onDidChange,
-    now: () => NOW,
+    now,
     progress: (task) => task(() => undefined, new AbortController().signal),
   });
 }
@@ -79,7 +80,7 @@ beforeEach(() => {
     pending: vi.fn(async () => pending),
     vmExists: vi.fn(async () => vmExists),
     targetRelease: 14,
-    paths: { folder: '', state: '', record: '', data: DATA, lock: '' },
+    paths: { folder: '', state: '', record: '', data: DATA, lock: '', active: '' },
   };
 });
 
@@ -127,12 +128,22 @@ describe('VmReplacementWindow.tick', () => {
     expect(window.showInformationMessage).toHaveBeenCalledWith(VmReplacementTexts.replaced(13, 14));
   });
 
-  it('writes nothing on a computer without the VM', async () => {
+  it('writes nothing on a computer without the VM, and asks again only after 6 hours', async () => {
     vmExists = false;
     last = undefined;
-    await replacementWindow().tick();
+    let clock = NOW;
+    const checking = replacementWindow(() => clock);
+    await checking.tick();
     expect(replacement.noteCheck).not.toHaveBeenCalled();
     expect(replacement.run).not.toHaveBeenCalled();
+    clock += VM_REPLACEMENT_TICK_MS;
+    await checking.tick();
+    expect(replacement.vmExists).toHaveBeenCalledTimes(1);
+    clock = NOW + VM_REPLACEMENT_NO_VM_MS;
+    vmExists = true;
+    await checking.tick();
+    expect(replacement.vmExists).toHaveBeenCalledTimes(2);
+    expect(replacement.noteCheck).toHaveBeenCalledWith(clock);
   });
 
   it('asks the VM nothing while the image of the pin has no newer release than the last check found', async () => {
@@ -177,6 +188,15 @@ describe('VmReplacementWindow.tick', () => {
     result = { outcome: { kind: 'devspacesRun', from: 13, to: 14 }, visible: false };
     await replacementWindow().tryAgain();
     expect(window.showInformationMessage).toHaveBeenCalledWith(VmReplacementTexts.devspacesRun);
+    // Try Again after the removal of the VM, or with a version of Devspaces without an image for this computer.
+    for (const [outcome, text] of [
+      [{ kind: 'notSetUp' }, VmReplacementTexts.notSetUp],
+      [{ kind: 'noImage' }, VmReplacementTexts.noImage],
+    ] as const) {
+      result = { outcome, visible: false };
+      await replacementWindow().tryAgain();
+      expect(window.showInformationMessage).toHaveBeenCalledWith(text);
+    }
   });
 
   it('only logs a failure before anything changed, and warns about one after the visible part began', async () => {

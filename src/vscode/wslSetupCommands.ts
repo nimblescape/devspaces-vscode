@@ -499,15 +499,17 @@ export class WslSetupCommands {
    * a new distribution as for a link (ensureDockerHost), which Devspaces uses afterwards. Then `retry`, the Try again of
    * the operation that failed, when Devspaces uses the new distribution. The host stays in the list of Devspaces
    * meanwhile, so that no other Docker takes its place; when the new setup does not end, it leaves the list
-   * (forgetHostWhenGone). A distribution that Devspaces did not set up is not removed. Never throws.
+   * (forgetHostWhenGone). A distribution that Devspaces did not set up is not removed. `asked`: the user answered the
+   * question of "Remove and Set Up the VM Again…" (vmCommands.ts), which says that the devspaces go; only then the saved
+   * data of a replacement that waits goes too, else nothing is removed while it waits. Never throws.
    */
-  async removeAndSetUpAgain(retry?: () => unknown): Promise<void> {
+  async removeAndSetUpAgain(retry?: () => unknown, asked = false): Promise<void> {
     const { setup, folder } = this.deps;
     if (setup === undefined || folder === undefined) {
       this.inform(this.deps.isWindows ? WslSetupTexts.noLocalAppData : WslSetupTexts.notWindows);
       return;
     }
-    if (await this.replacementBlocks('removal')) return;
+    if (await this.replacementBlocks(asked ? 'removal' : 'use')) return;
     if (!this.start()) return;
     let removed = false;
     try {

@@ -814,6 +814,19 @@ describe('the setup and the removal of the distribution during the replacement o
     expect(pending.discard).toHaveBeenCalledTimes(2);
   });
 
+  it('removes nothing while the saved data waits when the user was not asked (the button of a damaged disk)', async () => {
+    registered('own');
+    const pending = guard('pending');
+    await commands({ replacement: pending }).removeAndSetUpAgain();
+    expect(window.showInformationMessage).toHaveBeenCalledWith(VmReplacementTexts.blocked('pending'));
+    expect(setup.remove).not.toHaveBeenCalled();
+    expect(pending.discard).not.toHaveBeenCalled();
+    // After the question of "Remove and Set Up the VM Again…", the distribution and the saved data go.
+    await commands({ replacement: pending }).removeAndSetUpAgain(undefined, true);
+    expect(setup.remove).toHaveBeenCalledTimes(1);
+    expect(pending.discard).toHaveBeenCalledTimes(1);
+  });
+
   it('asks before Remove the WSL Distribution removes the saved data of a replacement without a distribution', async () => {
     registered('none');
     const pending = guard('pending');

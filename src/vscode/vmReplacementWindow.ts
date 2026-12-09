@@ -33,6 +33,8 @@ export const VM_REPLACEMENT_TICK_MS = 10 * 60_000;
 export const VM_REPLACEMENT_FIRST_TICK_MS = 5 * 60_000;
 /** The first check of a window after its start while a replacement waits with saved data. */
 export const VM_REPLACEMENT_PENDING_TICK_MS = 30_000;
+/** After an answer that the VM does not exist, the time until a window asks again (on Windows each answer runs wsl.exe). */
+export const VM_REPLACEMENT_NO_VM_MS = 6 * 60 * 60_000;
 
 /** A size in GB with one decimal. */
 function gigabytes(bytes: number): string {
@@ -75,11 +77,13 @@ export const VmReplacementTexts = {
   devspacesRun: 'A devspace runs in the VM of Devspaces, so Devspaces replaces the VM at a later time of the update schedule.',
   monitorRuns: 'The Monitor of Devspaces works in the VM now, so Devspaces replaces the VM when the Monitor has ended.',
   current: 'The VM of Devspaces has the release of Debian of this version of Devspaces.',
+  notSetUp: 'The VM of Devspaces is not set up on this computer, so Devspaces has no VM to replace.',
+  noImage: 'This version of Devspaces has no image of a VM for this computer, so the VM of Devspaces stays as it is.',
   /** Another flow while the replacement runs, or waits with saved data. */
   blocked: (status: Exclude<VmReplacementStatus, 'none'>) =>
     status === 'running'
       ? 'Devspaces is replacing its VM with a new VM now. Try again when that has ended.'
-      : 'The replacement of the VM of Devspaces has not ended: the new VM does not have the data of your devspaces yet. Devspaces tries again by itself, at most 3 times, and then with Try Again of its error message; the log shows the details.',
+      : `The replacement of the VM of Devspaces has not ended: the new VM does not have the data of your devspaces yet. Devspaces tries again by itself, at most ${MAX_AUTOMATIC_TRIES} times, and then with Try Again of its error message; the log shows the details.`,
 } as const;
 
 /**
@@ -126,6 +130,8 @@ export class VmReplacementWindow {
   private stopShown = false;
   /** The last run waited for the Monitor: the next check tries again, without a new time of the schedule. */
   private retrySoon = false;
+  /** Until this time, the VM counts as missing (VM_REPLACEMENT_NO_VM_MS after the last answer that it does not exist). */
+  private noVmUntil = 0;
 
   constructor(private readonly deps: VmReplacementWindowDeps) {}
 
@@ -158,9 +164,14 @@ export class VmReplacementWindow {
         return;
       }
       if (!(await replacement.due())) return;
-      // A computer without the VM (for example with a remote host only) gets no files of the replacement.
-      if (!(await replacement.vmExists())) return;
       const now = this.now();
+      // A computer without the VM (for example with a remote host only) gets no files of the replacement. A VM that the
+      // user sets up meanwhile has the image of the pin already, so a later answer misses nothing.
+      if (now < this.noVmUntil) return;
+      if (!(await replacement.vmExists())) {
+        this.noVmUntil = now + VM_REPLACEMENT_NO_VM_MS;
+        return;
+      }
       const last = await replacement.lastCheck();
       // Before the first check, and after a clock that went back: the first time of the schedule from now on.
       if (last === undefined || last > now) {
@@ -254,7 +265,10 @@ export class VmReplacementWindow {
         if (reason === 'user') this.show('info', VmReplacementTexts.current, []);
         return;
       case 'notSetUp':
+        if (reason === 'user') this.show('info', VmReplacementTexts.notSetUp, []);
+        return;
       case 'noImage':
+        if (reason === 'user') this.show('info', VmReplacementTexts.noImage, []);
         return;
     }
   }

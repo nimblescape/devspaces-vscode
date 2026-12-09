@@ -1022,10 +1022,23 @@ async function activateExtension(
     // DockerTargets.resolve never throws.
     if (before !== exists) void targets.resolve();
   };
+  // Whether the last read of the Docker host saw a replacement of the VM (ownVmExists).
+  let replacementSeen = false;
   ownVmExists = async (host) => {
     // While its replacement runs, or waits with saved data, the VM is missing only for a while (R-VM-007): it stays the
     // Docker host, and the sidebar shows no setup.
-    if ((host === LIMA_HOST || host === WSL_HOST) && vmReplacement !== undefined && (await vmReplacement.status()) !== 'none') return true;
+    if ((host === LIMA_HOST || host === WSL_HOST) && vmReplacement !== undefined) {
+      if ((await vmReplacement.status()) !== 'none') {
+        replacementSeen = true;
+        return true;
+      }
+      if (replacementSeen) {
+        replacementSeen = false;
+        // A read of the registration while the replacement ran (also of another window) found no distribution; the new
+        // one is there now, or the next read tells that it is not (the scheduled task, the context, the view).
+        wslDistributionExists = undefined;
+      }
+    }
     if (host === LIMA_HOST) return limaVm === undefined || (await limaVm.exists());
     if (host === WSL_HOST) return wslDistributionExists !== false;
     return true;
@@ -1727,7 +1740,7 @@ async function activateExtension(
     },
     closeConnections: closeVmConnections,
     remove: () => (platform === 'win32' ? wslSetup.remove() : limaSetup.remove()),
-    removeAndSetUpAgain: () => (platform === 'win32' ? wslSetup.removeAndSetUpAgain() : limaSetup.removeAndSetUpAgain()),
+    removeAndSetUpAgain: () => (platform === 'win32' ? wslSetup.removeAndSetUpAgain(undefined, true) : limaSetup.removeAndSetUpAgain()),
     setUp: () => (platform === 'win32' ? wslSetup.setUp() : limaSetup.setUp()),
     onDidChange: (reread) => {
       if (reread && vmHost !== undefined) dockerHosts.invalidate(vmHost);

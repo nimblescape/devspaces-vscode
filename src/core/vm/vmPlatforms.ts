@@ -83,6 +83,8 @@ export function limaReplacementPlatform(deps: LimaReplacementPlatformDeps): VmPl
   return {
     name: 'the Lima VM of Devspaces',
     exists: () => vm.exists(),
+    // The instance of Lima lives in the own folder of Devspaces (LIMA_HOME): nothing else takes its name.
+    occupied: async () => false,
     imageSize: async () => vmImageFile('lima', arch, deps.pin)?.size,
     downloadFile: async () => prefetched(),
     async run(command, options): Promise<RunResult> {
@@ -164,6 +166,7 @@ export function wslReplacementPlatform(deps: WslReplacementPlatformDeps): VmPlat
     name: `the WSL distribution ${WSL_DISTRIBUTION}`,
     // `sure`: a distribution that cannot be told is no missing one.
     exists: async () => (await setup.registration(undefined, true)) === 'own',
+    occupied: async () => (await setup.registration(undefined, true)) === 'foreign',
     imageSize: async () => (await image())?.size,
     downloadFile: async () => {
       const file = await image();

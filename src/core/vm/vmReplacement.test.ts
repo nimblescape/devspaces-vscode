@@ -9,7 +9,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isAbortError, silentLogger, type RunResult, type StartedByteProcess } from '../ports';
 import {
   imageRelease,
@@ -45,14 +45,16 @@ class FakeVm implements VmPlatform {
   dockerRunning = true;
   calls: string[] = [];
   script: string | undefined;
-  /** Changes the answer of `save`. */
-  save: 'ok' | 'busy' | 'exit' | 'badDigest' | 'stall' | 'spawnError' = 'ok';
+  /** Changes the answer of `save`; `late`: its output does not end with the program, and a stray chunk comes 100 ms later. */
+  save: 'ok' | 'busy' | 'exit' | 'badDigest' | 'stall' | 'spawnError' | 'late' = 'ok';
   /** Changes the answer of `restore`; `lost`: it ends well in the VM, but the window gets no result. */
   restore: 'ok' | 'exit' | 'badFingerprint' | 'lost' = 'ok';
   /** The SHA-256 of the last restore that ended well (`restored` of `release`). */
   restored: string | undefined;
   /** Runs at the end of setUp (for example: another window takes the lock). */
   onSetUp: (() => void) | undefined;
+  /** Runs before the answer of the check. */
+  onCheck: (() => Promise<void>) | undefined;
   /** `stays`: the VM stays whole; `broken`: it stays half removed and does not answer; `gone`: it is gone. */
   failRemove: 'no' | 'stays' | 'broken' | 'gone' = 'no';
   /** The Monitor runs in the VM (`monitor=1` of the check); `save`: it starts before the save. */
@@ -70,9 +72,15 @@ class FakeVm implements VmPlatform {
   saveBeats = 0;
   failDownload: 'no' | 'error' | 'abort' = 'no';
   newRelease = 14;
+  /** Something that Devspaces did not set up has the name of the VM (on Windows: a distribution of the user). */
+  foreign = false;
 
   async exists(): Promise<boolean> {
     return this.present;
+  }
+
+  async occupied(): Promise<boolean> {
+    return this.foreign;
   }
 
   async imageSize(): Promise<number | undefined> {
@@ -98,6 +106,7 @@ class FakeVm implements VmPlatform {
     const line = `release=${this.release} target=${this.target ? 1 : 0} source=${this.source ?? '-'} restored=${this.restored ?? '-'} empty=${this.holdsDevspaces ? 0 : 1}`;
     switch (mode) {
       case 'check':
+        await this.onCheck?.();
         if (Number(argument) <= this.release) return ok(`${line}\n`);
         if (this.devspaces > 0 || this.monitorRuns === 'check') return ok(`${line} devspaces=${this.devspaces} monitor=${this.monitorRuns === 'check' ? 1 : 0}\n`);
         return ok(`${line} devspaces=0 monitor=0 bytes=${this.data.length}\n`);
@@ -180,14 +189,14 @@ class FakeVm implements VmPlatform {
         : this.save === 'exit'
           ? { stderr: 'tar: write error\ndevspaces-move failed\n', exitCode: 1 }
           : { stderr: `devspaces-move saved ${this.save === 'badDigest' ? '0'.repeat(64) : sha256(data)} ${FINGERPRINT} 3 2\n`, exitCode: 0 };
-    if (this.save === 'ok' || this.save === 'badDigest') {
+    if (this.save === 'ok' || this.save === 'badDigest' || this.save === 'late') {
       this.dockerRunning = false;
       // The trap of a failed save removes the token; a save that ended keeps it in the old VM.
       this.source = token;
     }
     const busy = this.save === 'busy' || this.monitorRuns === 'save';
     if (busy) this.source = undefined;
-    return fakeProcess({ chunks: busy ? [] : chunks, ...result, hang: this.save === 'stall', beats: this.saveBeats });
+    return fakeProcess({ chunks: busy ? [] : chunks, ...result, hang: this.save === 'stall', beats: this.saveBeats, late: this.save === 'late' ? Buffer.from('a process that the script left') : undefined });
   }
 
   private restoreProcess(expected: string | undefined, fingerprint: string | undefined): StartedByteProcess {
@@ -238,6 +247,8 @@ function fakeProcess(how: {
   hang?: boolean;
   /** Lines "still working" on the error output before the standard output, one every 30 ms. */
   beats?: number;
+  /** The standard output does not end with the program; this chunk comes 100 ms after its end. */
+  late?: Buffer;
   onInput?: (chunk: Buffer) => void;
   atEnd?: () => { stderr: string; exitCode: number };
 }): StartedByteProcess {
@@ -263,10 +274,12 @@ function fakeProcess(how: {
       await tick();
     }
     while (paused) await new Promise<void>((resolve) => (resume = resolve));
-    onStdoutEnd?.();
+    if (how.late === undefined) onStdoutEnd?.();
     const end = how.atEnd?.() ?? { stderr: how.stderr ?? '', exitCode: how.exitCode ?? 0 };
     onStderr?.(end.stderr);
     finish({ exitCode: end.exitCode });
+    const late = how.late;
+    if (late !== undefined) setTimeout(() => onStdout?.(late), 100);
   };
   return {
     write: (chunk) => {
@@ -461,6 +474,15 @@ describe('VmReplacement.run', () => {
     expect(vm.present).toBe(true);
   });
 
+  it('does not wait long for the end of an output that a process of the script holds open, and ignores later bytes', async () => {
+    const before = vm.data;
+    vm.save = 'late';
+    expect(await replacement({ outputEndMs: 30 }).run(progress)).toEqual({ kind: 'replaced', from: 13, to: 14 });
+    // The stray chunk comes after the wait: it must not change the file (its SHA-256 was checked already).
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(vm.data.equals(before)).toBe(true);
+  });
+
   it('keeps the old VM when the program of the save cannot start, and does not wait for its output', async () => {
     vm.save = 'spawnError';
     const error = await replacement().run(progress).catch((caught: unknown) => caught);
@@ -565,6 +587,68 @@ describe('VmReplacement.run', () => {
       }),
     ).toBeUndefined();
     expect(ran).toBe(false);
+  });
+
+  it('counts a removal of the user under the lock as no replacement, and a run as one from its check on', async () => {
+    const replacing = replacement();
+    expect(await replacing.whileNoReplacement(() => replacing.status())).toEqual({ value: 'none' });
+    let during: string | undefined;
+    vm.onCheck = async () => {
+      during = await replacing.status();
+    };
+    vm.release = 14;
+    await replacing.run(progress);
+    expect(during).toBe('running');
+    expect(fs.existsSync(vmReplacementPaths(root).active)).toBe(false);
+    expect(await replacing.status()).toBe('none');
+  });
+
+  it('keeps the data in a file when something that Devspaces did not set up has the name of the VM after the removal', async () => {
+    const paths = vmReplacementPaths(root);
+    vm.failSetUp = 'before';
+    await replacement()
+      .run(progress)
+      .catch(() => undefined);
+    expect(vm.present).toBe(false);
+    // As a distribution "devspaces" that the user registered meanwhile.
+    vm.foreign = true;
+    vm.failSetUp = false;
+    vm.calls = [];
+    const error = await replacement().run(progress).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ saved: true, notTarget: true });
+    expect(vm.calls).toEqual([]);
+    const kept = fs.readdirSync(paths.folder).filter((name) => name.startsWith('kept-'));
+    expect(kept).toHaveLength(1);
+    expect((error as VmReplacementError).file).toBe(path.join(paths.folder, kept[0] ?? ''));
+    expect(readState()).toBeUndefined();
+  });
+
+  it('removes the saved data that a finished replacement could not remove, at the next run', async () => {
+    const paths = vmReplacementPaths(root);
+    fs.mkdirSync(paths.folder, { recursive: true });
+    fs.writeFileSync(paths.data, 'left by a replacement that ended');
+    vm.release = 14;
+    expect(await replacement().run(progress)).toEqual({ kind: 'current', release: 14 });
+    expect(fs.existsSync(paths.data)).toBe(false);
+  });
+
+  it('ends the replacement when the file of the data cannot be removed at its end', async () => {
+    const paths = vmReplacementPaths(root);
+    const rm = fs.promises.rm.bind(fs.promises);
+    const spy = vi.spyOn(fs.promises, 'rm').mockImplementation(async (file, options) => {
+      if (file === paths.data) throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' });
+      return rm(file, options);
+    });
+    try {
+      expect(await replacement().run(progress)).toEqual({ kind: 'replaced', from: 13, to: 14 });
+      expect(readState()).toBeUndefined();
+      expect(fs.existsSync(paths.data)).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+    // The next run removes it.
+    expect(await replacement().run(progress)).toEqual({ kind: 'current', release: 14 });
+    expect(fs.existsSync(paths.data)).toBe(false);
   });
 
   it('goes on when the removal reported a failure but the old VM is gone', async () => {
@@ -743,13 +827,16 @@ describe('VmReplacement.run', () => {
     fs.mkdirSync(paths.lock, { recursive: true });
     fs.writeFileSync(path.join(paths.lock, 'owner'), 'another window');
     const replacing = replacement();
-    // The check and the download of another window change nothing, so the flows of the user do not wait for them.
+    // A lock without the mark of a run is a removal of the user: the flows do not wait for it.
     expect(await replacing.status()).toBe('none');
     expect(await replacementKeepsFolder(root)).toContain('replaces the VM');
     expect(await replacing.run(progress)).toEqual({ kind: 'busy' });
     expect(vm.calls).toEqual([]);
-    // From the save on, they wait.
+    // A run of another window (its mark, from the check on) or its save: they wait.
     fs.mkdirSync(paths.folder, { recursive: true });
+    fs.writeFileSync(paths.active, '');
+    expect(await replacing.status()).toBe('running');
+    fs.rmSync(paths.active);
     fs.writeFileSync(paths.state, JSON.stringify({ phase: 'save', from: 13, to: 14, version: 'v', startedAt: 1 }));
     expect(await replacing.status()).toBe('running');
   });
