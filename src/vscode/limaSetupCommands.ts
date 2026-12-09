@@ -13,7 +13,7 @@ import { LIMA_HOST } from '../core/docker/dockerHost';
 import { errorMessage } from '../core/errors';
 import { Actions } from '../core/messages';
 import { isAbortError, type Logger } from '../core/ports';
-import type { LinkUri } from '../core/types';
+import type { LinkUri, VmForFlowResult } from '../core/types';
 import { LimaSetupError, type LimaSetup, type LimaSetupProblem, type LimaSetupStep } from '../core/vm/limaSetup';
 import { qemuInstallPlan, type QemuInstallInput } from '../core/vm/qemuInstall';
 import { showErrorMessage, showInformationMessage, showWarningMessage } from './notifications';
@@ -178,12 +178,14 @@ export class LimaSetupCommands {
 
   /**
    * A flow that needs Docker on macOS or Linux while this computer has none for Devspaces (the link to Devspaces): as
-   * setUp, without a question. `used`: Devspaces uses the VM now. `notUsed`: it does not (a problem with its message).
+   * setUp, without a question. `used`: Devspaces uses the VM now. `failed`: the check of this computer, the setup or
+   * the use of the VM showed an error message. `cancelled`: the user cancelled the setup. `notUsed`: it does not use the
+   * VM for another reason with its own message (a setup in this window, or the installation of QEMU that it started).
    * `unavailable`: this computer has no VM setup (not macOS or Linux); nothing is shown. Never throws.
    */
-  async ensureDockerHost(_link?: LinkUri): Promise<'used' | 'notUsed' | 'unavailable'> {
+  async ensureDockerHost(_link?: LinkUri): Promise<VmForFlowResult> {
     if (this.deps.setup === undefined) return 'unavailable';
-    return (await this.run()) ? 'used' : 'notUsed';
+    return this.run();
   }
 
   /**
@@ -288,20 +290,20 @@ export class LimaSetupCommands {
     await this.run();
   }
 
-  /** The setup and the use of the VM; true when Devspaces uses it afterwards. */
-  private async run(): Promise<boolean> {
+  /** The setup and the use of the VM, with the result of ensureDockerHost. */
+  private async run(): Promise<Exclude<VmForFlowResult, 'unavailable'>> {
     const { setup, folder, logger } = this.deps;
-    if (setup === undefined) return false;
+    if (setup === undefined) return 'notUsed';
     if (this.running) {
       this.inform(LimaSetupTexts.busy);
-      return false;
+      return 'notUsed';
     }
     this.running = true;
     try {
       const blocked = setup.precondition();
       if (blocked !== undefined) {
         // Linux: QEMU and the group kvm with one administrator prompt in a terminal; the setup goes on afterwards.
-        if ((blocked.problem === 'qemuMissing' || blocked.problem === 'kvmAccess') && (await this.installQemu())) return false;
+        if ((blocked.problem === 'qemuMissing' || blocked.problem === 'kvmAccess') && (await this.installQemu())) return 'notUsed';
         throw blocked;
       }
       if (folder !== undefined) logger.info(LimaSetupTexts.setUpLog(folder));
@@ -309,10 +311,10 @@ export class LimaSetupCommands {
       // useHost shows its own problem.
       const used = await this.deps.useHost(LIMA_HOST);
       if (!used) this.inform(LimaSetupTexts.readyNotUsed);
-      return used;
+      return used ? 'used' : 'failed';
     } catch (error) {
       this.showFailure(error);
-      return false;
+      return isAbortError(error) ? 'cancelled' : 'failed';
     } finally {
       this.running = false;
     }

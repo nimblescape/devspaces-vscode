@@ -4489,10 +4489,10 @@ export class Controller implements vscode.Disposable {
    * of Devspaces, and the link goes on there. On Windows its WSL distribution (WslSetupCommands.ensureDockerHost: the
    * check of WSL, the setup without a question, and the Docker CLI of Devspaces); without WSL, Devspaces installs it, and the link opens again after the
    * restart of Windows (goOnAfterWslInstall). On macOS and Linux its Lima VM (LimaSetupCommands.ensureDockerHost, also
-   * without a question). False when Devspaces does not use the VM (a closed question, the installation of WSL, or a
-   * problem with its message): the link opens nothing now. True otherwise, also where this computer has no VM setup:
-   * there the link goes on as before and says that Docker is missing at its first Docker call. Without `uri`, the setup
-   * after the restart of Windows that has no link.
+   * without a question). False when Devspaces does not use the VM (VmForFlowResult: a failed or cancelled setup, a
+   * closed question, or the installation of WSL): the link opens nothing now, and the log says why. True otherwise,
+   * also where this computer has no VM setup: there the link goes on as before and says that Docker is missing at its
+   * first Docker call. Without `uri`, the setup after the restart of Windows that has no link.
    */
   private async dockerForLink(uri?: LinkUri): Promise<boolean> {
     const target = await this.operationTarget();
@@ -4505,10 +4505,9 @@ export class Controller implements vscode.Disposable {
       vm = 'the VM of Devspaces';
       result = await limaSetup.ensureDockerHost(uri);
     }
-    const what = uri === undefined ? 'The setup after the restart of Windows' : 'The link';
-    if (result === 'notUsed') this.logger.info(`${what} opened nothing now: Devspaces does not use ${vm}, and this computer has no Docker.`);
-    else if (result === 'used') this.logger.info(`${what} goes on with Docker in ${vm}.`);
-    return result !== 'notUsed';
+    const line = ControllerTexts.vmForFlowLog(result, vm, uri !== undefined);
+    if (line !== undefined) this.logger.info(line);
+    return result === 'used' || result === 'unavailable';
   }
 
   /**

@@ -92,8 +92,9 @@ describe('LimaSetupCommands', () => {
   });
 
   it('says that Devspaces does not use the VM when the test of the host fails, and that one setup runs at a time', async () => {
+    // useHost shows its own problem, so the link says that the use failed.
     useHost.mockResolvedValue(false);
-    await expect(commands().ensureDockerHost()).resolves.toBe('notUsed');
+    await expect(commands().ensureDockerHost()).resolves.toBe('failed');
     expect(window.showInformationMessage.mock.calls).toEqual([[LimaSetupTexts.readyNotUsed]]);
 
     let release: () => void = () => undefined;
@@ -112,7 +113,7 @@ describe('LimaSetupCommands', () => {
   it('stops before anything is downloaded on a computer without /dev/kvm, and offers a remote host', async () => {
     setup.precondition.mockReturnValue(new LimaSetupError('kvmMissing', 'This computer has no /dev/kvm.'));
     window.showErrorMessage.mockResolvedValueOnce(LimaSetupTexts.useRemoteHost);
-    await expect(commands().ensureDockerHost()).resolves.toBe('notUsed');
+    await expect(commands().ensureDockerHost()).resolves.toBe('failed');
     await settle();
     expect(setup.setUp).not.toHaveBeenCalled();
     expect(window.showErrorMessage.mock.calls).toEqual([[LimaSetupTexts.problem('kvmMissing'), LimaSetupTexts.useRemoteHost, Actions.showDetails]]);
@@ -141,9 +142,17 @@ describe('LimaSetupCommands', () => {
     const running = commands().ensureDockerHost();
     await settle();
     cancel();
-    await expect(running).resolves.toBe('notUsed');
+    await expect(running).resolves.toBe('cancelled');
     expect(window.showErrorMessage).not.toHaveBeenCalled();
     expect(logger.info).toHaveBeenCalledWith(LimaSetupTexts.cancelled);
+  });
+
+  // The link says why it opened nothing (Controller.dockerForLink). Mutation: the result `notUsed` after an error fails it.
+  it('is failed after a setup that showed its error', async () => {
+    setup.setUp.mockRejectedValueOnce(new LimaSetupError('failed', 'Docker does not answer in the VM.'));
+    await expect(commands().ensureDockerHost()).resolves.toBe('failed');
+    expect(window.showErrorMessage.mock.calls).toEqual([[LimaSetupTexts.problem('failed'), Actions.showDetails]]);
+    expect(useHost).not.toHaveBeenCalled();
   });
 
   it('shows nothing for a link where this computer has no VM setup, and says so for the command', async () => {
