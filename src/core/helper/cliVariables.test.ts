@@ -30,39 +30,39 @@ import { batchRunSpec } from '../helperChannel/batch';
 import { batchStepCommand } from './batchSteps';
 import { composeMountVolumes } from '../pipeline/pipelineRules';
 
-// Guard: the substitution functions of Dev Container CLI 0.91.0, copied verbatim from
-// node_modules/@devcontainers/cli/dist/spec-node/devContainersSpecCLI.js (bo, rg, Pr, AI, K_, Fb, Sb, H_, Y_, P_, T_,
-// Rb, O_). The first test fails when the installed CLI does not hold this text (another version, or another
+// Guard: the substitution functions of Dev Container CLI 0.92.0, copied verbatim from
+// node_modules/@devcontainers/cli/dist/spec-node/devContainersSpecCLI.js (Is, No, ui, vA, k4, m6, g6, v4, C4, b4, w4,
+// D6, S4). The first test fails when the installed CLI does not hold this text (another version, or another
 // substitution): then substituteCliVariables must be checked against the new CLI, and this copy replaced.
-const CLI_VERSION = '0.91.0';
+const CLI_VERSION = '0.92.0';
 const CLI_FOLDER = path.resolve(__dirname, '../../../node_modules/@devcontainers/cli');
 const CLI_SUBSTITUTION_SOURCE =
-  "function bo(e,A){let t,i=e.platform===\"win32\",r={...e,get env(){return t||(t=Fb(i,e.env))}},n=Y_.bin" +
-  "d(void 0,i,r);return e.containerWorkspaceFolder&&(r.containerWorkspaceFolder=Sb(n,e.containerWorkspa" +
-  "ceFolder)),AI(n,A)}function rg(e,A){let t;return AI(T_.bind(void 0,()=>t||e&&(t=O_(e))),A)}function " +
-  "Pr(e,A,t,i){let r=e===\"win32\";return AI(P_.bind(void 0,r,A,Fb(r,t)),i)}function AI(e,A){if(typeof A=" +
-  "=\"string\")return Sb(e,A);if(Array.isArray(A))return A.map(t=>AI(e,t));if(A&&typeof A==\"object\"&&!Se." +
-  "isUri(A)){let t=Object.create(null);return Object.keys(A).forEach(i=>{t[i]=AI(e,A[i])}),t}return A}v" +
-  "ar K_=/\\$\\{(.*?)\\}/g;function Fb(e,A){if(e){let t=Object.create(null);return Object.keys(A).forEach(" +
-  "i=>{t[i.toLowerCase()]=A[i]}),t}return A}function Sb(e,A){return A.replace(K_,H_.bind(void 0,e))}fun" +
-  "ction H_(e,A,t){let i=[],r=t.split(\":\");return r.length>1&&(t=r[0],i=r.slice(1)),e(A,t,i)}function Y" +
-  "_(e,A,t,i,r){switch(i){case\"env\":case\"localEnv\":return Rb(e,A.env,r,t,A.configFile);case\"localWorksp" +
-  "aceFolder\":return A.localWorkspaceFolder!==void 0?A.localWorkspaceFolder:t;case\"localWorkspaceFolder" +
-  "Basename\":return A.localWorkspaceFolder!==void 0?(e?ig.win32:ig.posix).basename(A.localWorkspaceFold" +
-  "er):t;case\"containerWorkspaceFolder\":return A.containerWorkspaceFolder!==void 0?A.containerWorkspace" +
-  "Folder:t;case\"containerWorkspaceFolderBasename\":return A.containerWorkspaceFolder!==void 0?ig.posix." +
-  "basename(A.containerWorkspaceFolder):t;default:return t}}function P_(e,A,t,i,r,n){return r===\"contai" +
-  "nerEnv\"?Rb(e,t,n,i,A):i}function T_(e,A,t){return t===\"devcontainerId\"&&e()||A}function Rb(e,A,t,i,r" +
-  "){if(t.length>0){let n=t[0];e&&(n=n.toLowerCase());let o=A[n];return typeof o==\"string\"?o:t.length>1" +
-  "?t[1]:\"\"}throw new kA({description:`'${i}'${r?` in ${ig.posix.basename(r.path)}`:\"\"} can not be reso" +
-  "lved because no environment variable name is given.`})}function O_(e){let A=JSON.stringify(e,Object." +
-  "keys(e).sort()),t=Buffer.from(A,\"utf-8\"),i=yb.createHash(\"sha256\").update(t).digest();return BigInt(" +
-  "`0x${i.toString(\"hex\")}`).toString(32).padStart(52,\"0\")}";
+  "function Is(t,e){let r,n=t.platform===\"win32\",i={...t,get env(){return r||(r=m6(n,t.env))}},s=C4.bin" +
+  "d(void 0,n,i);return t.containerWorkspaceFolder&&(i.containerWorkspaceFolder=g6(s,t.containerWorkspa" +
+  "ceFolder)),vA(s,e)}function No(t,e){let r;return vA(w4.bind(void 0,()=>r||t&&(r=S4(t))),e)}function " +
+  "ui(t,e,r,n){let i=t===\"win32\";return vA(b4.bind(void 0,i,e,m6(i,r)),n)}function vA(t,e){if(typeof e=" +
+  "=\"string\")return g6(t,e);if(Array.isArray(e))return e.map(r=>vA(t,r));if(e&&typeof e==\"object\"&&!tt." +
+  "isUri(e)){let r=Object.create(null);return Object.keys(e).forEach(n=>{r[n]=vA(t,e[n])}),r}return e}v" +
+  "ar k4=/\\$\\{(.*?)\\}/g;function m6(t,e){if(t){let r=Object.create(null);return Object.keys(e).forEach(" +
+  "n=>{r[n.toLowerCase()]=e[n]}),r}return e}function g6(t,e){return e.replace(k4,v4.bind(void 0,t))}fun" +
+  "ction v4(t,e,r){let n=[],i=r.split(\":\");return i.length>1&&(r=i[0],n=i.slice(1)),t(e,r,n)}function C" +
+  "4(t,e,r,n,i){switch(n){case\"env\":case\"localEnv\":return D6(t,e.env,i,r,e.configFile);case\"localWorksp" +
+  "aceFolder\":return e.localWorkspaceFolder!==void 0?e.localWorkspaceFolder:r;case\"localWorkspaceFolder" +
+  "Basename\":return e.localWorkspaceFolder!==void 0?(t?Lo.win32:Lo.posix).basename(e.localWorkspaceFold" +
+  "er):r;case\"containerWorkspaceFolder\":return e.containerWorkspaceFolder!==void 0?e.containerWorkspace" +
+  "Folder:r;case\"containerWorkspaceFolderBasename\":return e.containerWorkspaceFolder!==void 0?Lo.posix." +
+  "basename(e.containerWorkspaceFolder):r;default:return r}}function b4(t,e,r,n,i,s){return i===\"contai" +
+  "nerEnv\"?D6(t,r,s,n,e):n}function w4(t,e,r){return r===\"devcontainerId\"&&t()||e}function D6(t,e,r,n,i" +
+  "){if(r.length>0){let s=r[0];t&&(s=s.toLowerCase());let o=e[s];return typeof o==\"string\"?o:r.length>1" +
+  "?r[1]:\"\"}throw new he({description:`'${n}'${i?` in ${Lo.posix.basename(i.path)}`:\"\"} can not be reso" +
+  "lved because no environment variable name is given.`})}function S4(t){let e=JSON.stringify(t,Object." +
+  "keys(t).sort()),r=Buffer.from(e,\"utf-8\"),n=h6.createHash(\"sha256\").update(r).digest();return BigInt(" +
+  "`0x${n.toString(\"hex\")}`).toString(32).padStart(52,\"0\")}";
 
 interface CliSubstitution {
-  bo: (context: Record<string, unknown>, value: unknown) => unknown;
-  rg: (idLabels: Record<string, string> | undefined, value: unknown) => unknown;
-  O_: (idLabels: Record<string, string>) => string;
+  Is: (context: Record<string, unknown>, value: unknown) => unknown;
+  No: (idLabels: Record<string, string> | undefined, value: unknown) => unknown;
+  S4: (idLabels: Record<string, string>) => string;
 }
 
 /** The copied functions, with the modules that the bundle gives them (path, crypto, the URI check, the error class). */
@@ -72,7 +72,7 @@ function loadCli(): CliSubstitution {
       super(options.description);
     }
   }
-  const factory = new Function('ig', 'yb', 'Se', 'kA', `${CLI_SUBSTITUTION_SOURCE}\nreturn { bo, rg, O_ };`) as (
+  const factory = new Function('Lo', 'h6', 'tt', 'he', `${CLI_SUBSTITUTION_SOURCE}\nreturn { Is, No, S4 };`) as (
     ...args: unknown[]
   ) => CliSubstitution;
   return factory(path, crypto, { isUri: () => false }, KA);
@@ -83,9 +83,9 @@ const REPOSITORY_FOLDER = '/workspaces/api';
 const ID_LABELS = { 'nimblescape.devspaces.id': '3f2a9c1e-0000-4000-8000-000000000001' };
 const ENV = { HOME: '/root', FOO: 'bar', EMPTY: '' };
 
-/** What `devcontainer up` does with an entry of the image metadata: bo (local variables), then rg (${devcontainerId}). */
+/** What `devcontainer up` does with an entry of the image metadata: Is (local variables), then No (${devcontainerId}). */
 function cliUp(value: unknown, context: { localWorkspaceFolder?: string; containerWorkspaceFolder?: string; env: Record<string, string> }, idLabels?: Record<string, string>): unknown {
-  return JSON.parse(JSON.stringify(cli.rg(idLabels, cli.bo({ platform: 'linux', ...context }, value))));
+  return JSON.parse(JSON.stringify(cli.No(idLabels, cli.Is({ platform: 'linux', ...context }, value))));
 }
 
 const CASES: Array<[string, unknown]> = [
@@ -126,7 +126,7 @@ describe(`cliVariables: as Dev Container CLI ${CLI_VERSION} substitutes`, () => 
   const context = { localWorkspaceFolder: REPOSITORY_FOLDER, containerWorkspaceFolder: REPOSITORY_FOLDER, env: ENV };
 
   it.each(CASES)('%s: as the CLI with a devcontainerId', (_name, value) => {
-    const devcontainerId = cli.O_(ID_LABELS);
+    const devcontainerId = cli.S4(ID_LABELS);
     const ours = substituteCliVariables(value, { ...context, devcontainerId });
     expect(JSON.parse(JSON.stringify(ours))).toEqual(cliUp(value, context, ID_LABELS));
   });
@@ -244,7 +244,7 @@ describe('resolveCliVariables: the leftovers of the raw strings', () => {
 describe('the placeholder of ${devcontainerId}', () => {
   it('is shaped like the ID of the CLI, and named like no volume of Devspaces', () => {
     expect(DEVCONTAINER_ID_PLACEHOLDER).toMatch(/^[0-9a-v]{52}$/);
-    expect(cli.O_(ID_LABELS)).toMatch(/^[0-9a-v]{52}$/);
+    expect(cli.S4(ID_LABELS)).toMatch(/^[0-9a-v]{52}$/);
     for (const name of [DEVCONTAINER_ID_PLACEHOLDER, `x-${DEVCONTAINER_ID_PLACEHOLDER}`, `devspaces-x-${DEVCONTAINER_ID_PLACEHOLDER}`]) {
       expect(isDevspaceResourceName(name)).toBe(false);
       expect(isDevContainersCloneVolumeName(name)).toBe(false);
@@ -255,8 +255,8 @@ describe('the placeholder of ${devcontainerId}', () => {
   it('replaces every expression named devcontainerId as the second pass of the CLI does', () => {
     const text = 'a${devcontainerId}b${devcontainerId:,type=bind}c${devcontainerId:x:y}${other}';
     expect(withDevcontainerIdPlaceholder(text)).toBe(`a${DEVCONTAINER_ID_PLACEHOLDER}b${DEVCONTAINER_ID_PLACEHOLDER}c${DEVCONTAINER_ID_PLACEHOLDER}\${other}`);
-    const id = cli.O_(ID_LABELS);
-    expect(withDevcontainerIdPlaceholder(text).split(DEVCONTAINER_ID_PLACEHOLDER).join(id)).toBe(cli.rg(ID_LABELS, text));
+    const id = cli.S4(ID_LABELS);
+    expect(withDevcontainerIdPlaceholder(text).split(DEVCONTAINER_ID_PLACEHOLDER).join(id)).toBe(cli.No(ID_LABELS, text));
   });
 
   it('leaves ${containerEnv:…} out of the names of the second pass', () => {
@@ -297,7 +297,7 @@ describe('variableMatches: the matches of the pattern of the CLI in linear time'
         // ${env} without a name: the CLI stops with an error (see above).
         continue;
       }
-      expect(substituteCliVariables(text, { ...context, devcontainerId: cli.O_(ID_LABELS) }), JSON.stringify(text)).toBe(expected);
+      expect(substituteCliVariables(text, { ...context, devcontainerId: cli.S4(ID_LABELS) }), JSON.stringify(text)).toBe(expected);
     }
   });
 
@@ -349,40 +349,40 @@ describe('the known variables of the helper process', () => {
   });
 });
 
-// Guard: the workspace folder of Dev Container CLI 0.91.0 at `up`. read-configuration and build call Ni on the folder
+// Guard: the workspace folder of Dev Container CLI 0.92.0 at `up`. read-configuration and build call cn on the folder
 // of `--workspace-folder` itself: a folder whose posix extension is `.code-workspace` (case-sensitive) is read as a
-// workspace file, and they use its parent folder. `up` (IV) calls Ni on `<folder>/<basename>` for such a folder, whose
+// workspace file, and they use its parent folder. `up` (rU) calls cn on `<folder>/<basename>` for such a folder, whose
 // parent is the folder itself: at `up`, localWorkspaceFolder is the repository folder for every name. Both are sliced
 // from the bundle and must still read as below.
 const CLI_WORKSPACE_SOURCE =
-  'function Ni(e,A){if(Gp(A)){let t=e.dirname(A);return{isWorkspaceFile:!0,workspaceOrFolderPath:A,rootFolderPath:t,configFolderPath:t}}' +
-  'return{isWorkspaceFile:!1,workspaceOrFolderPath:A,rootFolderPath:A,configFolderPath:A}}function Gp(e){return $L.extname(e)===".code-workspace"}';
-// IV (`up`): g = cliHost.cwd, the resolved `--workspace-folder`; A = { hostPath } of the same folder.
-const CLI_UP_WORKSPACE_EXPRESSION = 'E=A&&Ni(a.path,Gp(A.hostPath)?a.path.join(g,AG.basename(A.hostPath)):g)';
+  'function cn(t,e){if(C0(e)){let r=t.dirname(e);return{isWorkspaceFile:!0,workspaceOrFolderPath:e,rootFolderPath:r,configFolderPath:r}}' +
+  'return{isWorkspaceFile:!1,workspaceOrFolderPath:e,rootFolderPath:e,configFolderPath:e}}function C0(t){return Hx.extname(t)===".code-workspace"}';
+// rU (`up`): u = cliHost.cwd, the resolved `--workspace-folder`; e = { hostPath } of the same folder.
+const CLI_UP_WORKSPACE_EXPRESSION = 'd=e&&cn(A.path,C0(e.hostPath)?A.path.join(u,Qx.basename(e.hostPath)):u)';
 
 type WorkspaceOf = (folder: string) => { rootFolderPath: string };
 
 describe('helperCliVariables: the workspace folder as `devcontainer up` uses it', () => {
   const bundle = fs.readFileSync(path.join(CLI_FOLDER, 'dist', 'spec-node', 'devContainersSpecCLI.js'), 'utf8');
-  // Ni and Gp, sliced from the bundle.
-  const riStart = bundle.indexOf('function Ni(e,A)');
-  const riEnd = bundle.indexOf('}', bundle.indexOf('function Gp(e)', riStart)) + 1;
+  // cn and C0, sliced from the bundle.
+  const riStart = bundle.indexOf('function cn(t,e)');
+  const riEnd = bundle.indexOf('}', bundle.indexOf('function C0(t)', riStart)) + 1;
   const riSource = bundle.slice(riStart, riEnd);
-  const { Ni, Gp } = new Function('$L', `${riSource}\nreturn { Ni, Gp };`)(path.posix) as {
-    Ni: (pathModule: typeof path.posix, folder: string) => { rootFolderPath: string };
-    Gp: (folder: string) => boolean;
+  const { cn, C0 } = new Function('Hx', `${riSource}\nreturn { cn, C0 };`)(path.posix) as {
+    cn: (pathModule: typeof path.posix, folder: string) => { rootFolderPath: string };
+    C0: (folder: string) => boolean;
   };
-  // The expression of IV, sliced from the bundle.
-  const kwStart = bundle.indexOf('E=A&&Ni(a.path,');
-  const kwSource = bundle.slice(kwStart, bundle.indexOf(':g)', kwStart) + 3);
+  // The expression of rU, sliced from the bundle.
+  const kwStart = bundle.indexOf('d=e&&cn(A.path,');
+  const kwSource = bundle.slice(kwStart, bundle.indexOf(':u)', kwStart) + 3);
   const upWorkspace: WorkspaceOf = (folder) =>
-    new Function('Ni', 'Gp', 'AG', 'a', 'g', 'A', `let ${kwSource}; return E;`)(Ni, Gp, path.posix, { path: path.posix }, folder, { hostPath: folder });
-  const readConfigurationWorkspace: WorkspaceOf = (folder) => Ni(path.posix, folder);
+    new Function('cn', 'C0', 'Qx', 'A', 'u', 'e', `let ${kwSource}; return d;`)(cn, C0, path.posix, { path: path.posix }, folder, { hostPath: folder });
+  const readConfigurationWorkspace: WorkspaceOf = (folder) => cn(path.posix, folder);
 
   it('the slices are the code of the installed CLI', () => {
     expect(riSource).toBe(CLI_WORKSPACE_SOURCE);
     expect(kwSource).toBe(CLI_UP_WORKSPACE_EXPRESSION);
-    expect(bundle.includes(`g=a.cwd,${CLI_UP_WORKSPACE_EXPRESSION},`)).toBe(true);
+    expect(bundle.includes(`u=A.cwd,${CLI_UP_WORKSPACE_EXPRESSION},`)).toBe(true);
   });
 
   it.each(['x.code-workspace', 'a.b.code-workspace', '.code-workspace', 'plain', 'x.CODE-WORKSPACE', 'a.code-workspace.git'])(
@@ -415,13 +415,13 @@ describe('helperCliVariables: the workspace folder as `devcontainer up` uses it'
   });
 });
 
-describe('devcontainerIdOf: `${devcontainerId}` as Dev Container CLI 0.91.0 computes it', () => {
-  // The CLI's function `dt`, which makes the object of the `--id-label` values for O_, copied verbatim (checked below).
-  const CLI_ID_LABELS_SOURCE = 'function dt(e){return(e||[]).reduce((A,t)=>{let i=t.indexOf("=");return i!==-1&&(A[t.substring(0,i)]=t.substring(i+1)),A},{})}';
-  const dt = new Function(`${CLI_ID_LABELS_SOURCE}\nreturn dt;`)() as (labels: readonly string[]) => Record<string, string>;
-  const cliId = (labels: readonly string[]): string => cli.O_(dt(labels));
+describe('devcontainerIdOf: `${devcontainerId}` as Dev Container CLI 0.92.0 computes it', () => {
+  // The CLI's function `Ar`, which makes the object of the `--id-label` values for S4, copied verbatim (checked below).
+  const CLI_ID_LABELS_SOURCE = 'function Ar(t){return(t||[]).reduce((e,r)=>{let n=r.indexOf("=");return n!==-1&&(e[r.substring(0,n)]=r.substring(n+1)),e},{})}';
+  const Ar = new Function(`${CLI_ID_LABELS_SOURCE}\nreturn Ar;`)() as (labels: readonly string[]) => Record<string, string>;
+  const cliId = (labels: readonly string[]): string => cli.S4(Ar(labels));
 
-  it('the copy of `dt` is the code of the installed CLI', () => {
+  it('the copy of `Ar` is the code of the installed CLI', () => {
     const bundle = fs.readFileSync(path.join(CLI_FOLDER, 'dist', 'spec-node', 'devContainersSpecCLI.js'), 'utf8');
     expect(bundle.includes(CLI_ID_LABELS_SOURCE)).toBe(true);
   });
@@ -442,7 +442,7 @@ describe('devcontainerIdOf: `${devcontainerId}` as Dev Container CLI 0.91.0 comp
 
   it('devspaceDevcontainerId: the ID for the single id label that the pipeline passes', () => {
     const id = '3f2a9c1e-0000-4000-8000-000000000001';
-    expect(devspaceDevcontainerId(id)).toBe(cli.O_(ID_LABELS));
+    expect(devspaceDevcontainerId(id)).toBe(cli.S4(ID_LABELS));
     expect(devspaceDevcontainerId(id)).toBe(cliId([`nimblescape.devspaces.id=${id}`]));
     expect(devspaceDevcontainerId(id)).not.toBe(DEVCONTAINER_ID_PLACEHOLDER);
     expect(devspaceDevcontainerId(id)).not.toBe(devspaceDevcontainerId('7c1d2e3f-1111-4222-8333-444444444444'));

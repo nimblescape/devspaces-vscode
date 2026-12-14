@@ -2,7 +2,7 @@
 // © 2026 Hannes Stauss (scalarion@nimblescape.com)
 // Licensed under the MIT License. See LICENSE in the repository root for details.
 
-// In a Docker Compose configuration, the Dev Container CLI 0.91.0 (function `JW`)
+// In a Docker Compose configuration, the Dev Container CLI 0.92.0 (function `x5`)
 // writes values of the merged configuration into the compose file that it generates for the dev service as text,
 // without escaping them: `user: <containerUser>`, the names of `containerEnv` inside `- '<name>=<value>'` (only the
 // value is escaped), each `entrypoint` of the image metadata inside a double-quoted string, and each `capAdd` and
@@ -150,7 +150,7 @@ describe('Compose values that the Dev Container CLI writes as text', () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Guard: the function `JW` of the vendored Dev Container CLI (with `pQ`, `HW`, and `YW`), which
+// Guard: the function `x5` of the vendored Dev Container CLI (with `Ff`, `I5`, and `T5`), which
 // writes the compose file of `up`, runs on every value that the policy allows; its text, read as YAML, must give the dev
 // service exactly the expected keys, with the values as given. A change of the CLI that the policy does not follow
 // fails here.
@@ -168,17 +168,17 @@ function cliFunction(bundle: string, name: string, keyword = 'function '): strin
 type Iw = (...args: unknown[]) => Promise<string>;
 function vendoredIw(): Iw {
   const bundle = readFileSync(CLI_FILE, 'utf8');
-  // The table `Xj` of pQ, a stand-in for the shell parser `Fp` (only for the entrypoint of a compose service, not used
+  // The table `GG` of Ff, a stand-in for the shell parser `D0` (only for the entrypoint of a compose service, not used
   // here), and no GPU (the policy refuses hostRequirements.gpu).
   const source = [
-    'var Xj={src:"source",destination:"target",dst:"target"};',
-    'var Fp={parse:(s)=>s.split(" ")};',
-    'async function vQ(){return false};',
-    cliFunction(bundle, 'pQ'),
-    cliFunction(bundle, 'HW'),
-    cliFunction(bundle, 'YW'),
-    cliFunction(bundle, 'JW', 'async function '),
-    'return JW;',
+    'var GG={src:"source",destination:"target",dst:"target"};',
+    'var D0={parse:(s)=>s.split(" ")};',
+    'async function Rf(){return false};',
+    cliFunction(bundle, 'Ff'),
+    cliFunction(bundle, 'I5'),
+    cliFunction(bundle, 'T5'),
+    cliFunction(bundle, 'x5', 'async function '),
+    'return x5;',
   ].join('\n');
   return new Function(source)() as Iw;
 }
@@ -186,7 +186,7 @@ function vendoredIw(): Iw {
 // js-yaml is a devDependency of its own (until @vscode/vsce 4 it came with @vscode/vsce).
 const yaml = createRequire(__filename)('js-yaml') as { load(text: string): unknown };
 
-/** The compose file that the CLI writes for the merged configuration `merged`, as `up` calls JW. */
+/** The compose file that the CLI writes for the merged configuration `merged`, as `up` calls x5. */
 async function composeText(iw: Iw, merged: Record<string, unknown>): Promise<string> {
   return iw(`${OWN}-image`, `${OWN}-image`, merged, { service: 'app' }, '', async () => ({ Config: { Entrypoint: [], Cmd: [] } }), {}, [], [], {});
 }
