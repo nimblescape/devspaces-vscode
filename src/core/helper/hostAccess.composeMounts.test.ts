@@ -18,19 +18,19 @@ const OWN = resourceName('acme/api', ID);
 /** The name of a devspace of another repository and ID. */
 const OTHER = resourceName('acme/web', '11111111-2222-4333-8444-555555555555');
 
-// A copy of the functions `pQ` (with its table `Xj`) and `HW` of the Dev Container CLI 0.91.0
+// A copy of the functions `Ff` (with its table `GG`) and `I5` of the Dev Container CLI 0.92.0
 // (node_modules/@devcontainers/cli/dist/spec-node/devContainersSpecCLI.js): how the CLI reads a `mounts` text for Docker
 // Compose, and the text that it writes for a mount into the `volumes` of the dev service of its generated compose file.
-const CLI_LQ = 'function pQ(e){return e.split(",").map(A=>A.split("=")).reduce((A,[t,i])=>({...A,[Xj[t]||t]:i}),{})}';
-const CLI_NW = 'function HW(e){let A="";return e.source&&(A=`${e.source}:`),A+=e.target,A}';
-const Xj: Record<string, string> = { src: 'source', destination: 'target', dst: 'target' };
-function pQ(e: string): Record<string, string | undefined> {
+const CLI_LQ = 'function Ff(t){return t.split(",").map(e=>e.split("=")).reduce((e,[r,n])=>({...e,[GG[r]||r]:n}),{})}';
+const CLI_NW = 'function I5(t){let e="";return t.source&&(e=`${t.source}:`),e+=t.target,e}';
+const GG: Record<string, string> = { src: 'source', destination: 'target', dst: 'target' };
+function Ff(e: string): Record<string, string | undefined> {
   return e
     .split(',')
     .map((A) => A.split('='))
-    .reduce((A, [t, i]) => ({ ...A, [Xj[t] || t]: i }), {});
+    .reduce((A, [t, i]) => ({ ...A, [GG[t] || t]: i }), {});
 }
-function HW(e: Record<string, unknown>): string {
+function I5(e: Record<string, unknown>): string {
   let A = '';
   if (e.source) A = `${String(e.source)}:`;
   A += String(e.target);
@@ -186,11 +186,11 @@ describe('Compose `mounts` as the Dev Container CLI writes them', () => {
     expect(r).toEqual({ hostAccess: [], unsupported: [] });
   });
 
-  it('guard: the copy of pQ and HW is the code of the vendored CLI', () => {
+  it('guard: the copy of Ff and I5 is the code of the vendored CLI', () => {
     const cli = readFileSync(require.resolve('@devcontainers/cli/dist/spec-node/devContainersSpecCLI.js'), 'utf8');
     expect(cli).toContain(CLI_LQ);
     expect(cli).toContain(CLI_NW);
-    expect(cli).toContain('Xj={src:"source",destination:"target",dst:"target"}');
+    expect(cli).toContain('GG={src:"source",destination:"target",dst:"target"}');
   });
 
   it('guard: whatever the CLI writes as a bind, or at the internal folder, is refused', () => {
@@ -203,8 +203,8 @@ describe('Compose `mounts` as the Dev Container CLI writes them', () => {
       { type: 'image', source: '/x', target: '/s' },
     ];
     for (const mount of vectors) {
-      const read = typeof mount === 'string' ? pQ(mount) : (mount as Record<string, unknown>);
-      const text = HW(read);
+      const read = typeof mount === 'string' ? Ff(mount) : (mount as Record<string, unknown>);
+      const text = I5(read);
       const colon = text.indexOf(':');
       const source = colon < 0 ? '' : text.slice(0, colon);
       const target = colon < 0 ? text : text.slice(colon + 1);

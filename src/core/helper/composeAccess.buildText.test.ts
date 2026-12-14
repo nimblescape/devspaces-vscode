@@ -2,7 +2,7 @@
 // © 2026 Hannes Stauss (scalarion@nimblescape.com)
 // Licensed under the MIT License. See LICENSE in the repository root for details.
 
-// The Dev Container CLI 0.91.0 writes a compose file for the build of the dev service (function `Rp`), with the build
+// The Dev Container CLI 0.92.0 writes a compose file for the build of the dev service (function `B0`), with the build
 // arguments of its Dockerfile of Features as text: `- _DEV_CONTAINERS_BASE_IMAGE=<stage>` (the target of the build, or
 // the name of the last stage of the Dockerfile). A line break there adds keys to the build (for example `ssh` or
 // `secrets` with a file of the workspace helper) or to the dev service.
@@ -70,7 +70,7 @@ describe('the build of the dev service as the Dev Container CLI writes it', () =
     const items = report({}, dockerfile).unsupported;
     expect(items).toContain(`service app: the last stage ${JSON.stringify('a\u0085')} of the Dockerfile (the Dev Container CLI writes it into its compose file for the build as it is: only a plain stage name is supported)`);
     expect(items).toContain('service app: the Dockerfile, which holds the character U+0085 (the Dev Container CLI writes it into its compose file for the build as it is: a line break in a name or value is not supported)');
-    // The target wins over the last stage (`if(Z=cA,mA)P=mA`).
+    // The target wins over the last stage (`if(P=Ae,ue)S=ue`).
     expect(report({ target: 'base' }, 'FROM alpine AS base\nFROM alpine AS b#x\n')).toEqual(NONE);
     expect(report({}, 'FROM alpine AS base\nFROM alpine AS b#x\n').unsupported.length).toBe(1);
     expect(report({}, 'FROM alpine\n')).toEqual(NONE);
@@ -79,14 +79,14 @@ describe('the build of the dev service as the Dev Container CLI writes it', () =
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Guard: the parts of `Rp` and the functions that it uses in the vendored CLI that the rules above follow, and the text
+// Guard: the parts of `B0` and the functions that it uses in the vendored CLI that the rules above follow, and the text
 // of the compose file for the build with the values that the rules allow, read as YAML.
 
 const CLI_FILE = require.resolve('@devcontainers/cli/dist/spec-node/devContainersSpecCLI.js');
 const yaml = createRequire(__filename)('js-yaml') as { load(text: string): unknown };
 
 /**
- * The compose file that `Rp` writes for the build of the dev service `app` with Features, BuildKit, and no context of its
+ * The compose file that `B0` writes for the build of the dev service `app` with Features, BuildKit, and no context of its
  * own (the lines of `q`, with `a` = '' and no cache_from): a copy of the template of the CLI (see the guard below).
  */
 function buildOverride(stage: string, user: string): string {
@@ -111,18 +111,18 @@ describe('guard: the compose file of the vendored CLI for the build', () => {
   it('the template and the values of the copy are those of the vendored CLI', () => {
     const cli = readFileSync(CLI_FILE, 'utf8');
     // The arguments, as text; the target stage and the base image; the user of the target stage.
-    expect(cli).toContain('for(let cA in BA.buildArgs)j+=`        - ${cA}=${BA.buildArgs[cA]}\n`');
-    expect(cli).toContain('j+=`      args:\n`,t.buildKitVersion&&(j+=`        - BUILDKIT_INLINE_CACHE=1\n`)');
-    expect(cli).toContain('(hA=M.build)!=null&&hA.target&&(j+=`      target: ${BA.overrideTarget}\n`)');
-    expect(cli).toContain('buildArgs:{_DEV_CONTAINERS_BASE_IMAGE:i,_DEV_CONTAINERS_IMAGE_USER:r.user,_DEV_CONTAINERS_FEATURE_CONTENT_SOURCE:I}');
+    expect(cli).toContain('for(let Ae in ne.buildArgs)V+=`        - ${Ae}=${ne.buildArgs[Ae]}\n`');
+    expect(cli).toContain('V+=`      args:\n`,r.buildKitVersion&&(V+=`        - BUILDKIT_INLINE_CACHE=1\n`)');
+    expect(cli).toContain('(fe=T.build)!=null&&fe.target&&(V+=`      target: ${ne.overrideTarget}\n`)');
+    expect(cli).toContain('buildArgs:{_DEV_CONTAINERS_BASE_IMAGE:n,_DEV_CONTAINERS_IMAGE_USER:i.user,_DEV_CONTAINERS_FEATURE_CONTENT_SOURCE:l}');
     expect(cli).toContain('overrideTarget:"dev_containers_target_stage",dockerfilePrefixContent:');
-    expect(cli).toContain('buildArgs:{_DEV_CONTAINERS_BASE_IMAGE:i},buildKitContexts:{},securityOpts:[]');
-    expect(cli).toContain('if(Z=cA,mA)P=mA;else{let{lastStageName:dA,modifiedDockerfile:SA}=FQ(cA,P);P=dA,SA&&(Z=SA)}');
-    expect(cli).toContain('B=mL(C,t,dt(Q==null?void 0:Q.Config.Env),g,i)||(Q==null?void 0:Q.Config.User)||"root"');
-    expect(cli).toContain('r=i.Config.User||"root"');
-    expect(cli).toContain('oW=new RegExp(/^(?<line>\\s*FROM.*)/,"gmi"),sW=/FROM\\s+(?<platform>--platform=\\S+\\s+)?(?<image>"?[^\\s]+"?)(\\s+AS\\s+(?<label>[^\\s]+))?/i');
-    // The first compose file is our model, as JSON: no line of it starts with `version:` (`kp`).
-    expect(cli).toContain('i=(/^\\s*(version:.*)$/m.exec(t)||[])[1]');
+    expect(cli).toContain('buildArgs:{_DEV_CONTAINERS_BASE_IMAGE:n},buildKitContexts:{},securityOpts:[]');
+    expect(cli).toContain('if(P=Ae,ue)S=ue;else{let{lastStageName:pe,modifiedDockerfile:Fe}=wf(Ae,S);S=pe,Fe&&(P=Fe)}');
+    expect(cli).toContain('f=hx(c,r,Ar(p==null?void 0:p.Config.Env),u,n)||(p==null?void 0:p.Config.User)||"root"');
+    expect(cli).toContain('i=n.Config.User||"root"');
+    expect(cli).toContain('XG=new RegExp(/^(?<line>\\s*FROM.*)/,"gmi"),ZG=/FROM\\s+(?<platform>--platform=\\S+\\s+)?(?<image>"?[^\\s]+"?)(\\s+AS\\s+(?<label>[^\\s]+))?/i');
+    // The first compose file is our model, as JSON: no line of it starts with `version:` (`E0`).
+    expect(cli).toContain('n=(/^\\s*(version:.*)$/m.exec(r)||[])[1]');
   });
 
   it('reproduces the injection with a multi-line target', () => {

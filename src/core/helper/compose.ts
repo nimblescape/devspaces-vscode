@@ -68,8 +68,8 @@ export const COMPOSE_DEV_DOCKERFILE = `${OVERRIDE_FOLDER}/dev.Dockerfile`;
 
 /**
  * The compose files of `dockerComposeFile` as absolute paths in the helper. The Dev Container CLI resolves them against
- * the folder of the configuration (CLI 0.91.0, devContainersSpecCLI.js: `function ag(e,A,t){return
- * Kj(e,A.configFilePath,t)}` with `aQ.posix.resolve(i.path,…t)`), also when an override configuration replaces it, so
+ * the folder of the configuration (CLI 0.92.0, devContainersSpecCLI.js: `function ea(t,e,r){return
+ * xG(t,e.configFilePath,r)}` with `cf.posix.resolve(n.path,…r)`), also when an override configuration replaces it, so
  * the check reads them the same way here, and the override names our model by an absolute path. Each file must be in the
  * repository folder. A missing or empty `dockerComposeFile` is not supported: the CLI would then read `COMPOSE_FILE` of
  * the repository's `.env` or a default file name. `configPath` is relative to the repository folder.
@@ -287,9 +287,9 @@ export function composeServiceVolumeNames(model: ComposeModel, project: string, 
 
 /**
  * The Docker name of a named volume of a `mounts` entry of devcontainer.json or a Feature in a Compose configuration:
- * the Dev Container CLI adds it to the top-level `volumes` of its generated compose file (CLI 0.91.0, function `YW`:
- * `${e.source}:` plus `external: true` only when the mount object says so, for the mounts with `N.type==="volume"&&N.source`
- * of function `JW`), so Compose names it `<project>_<source>`. `undefined` for other mounts.
+ * the Dev Container CLI adds it to the top-level `volumes` of its generated compose file (CLI 0.92.0, function `T5`:
+ * `${t.source}:` plus `external: true` only when the mount object says so, for the mounts with `_.type==="volume"&&_.source`
+ * of function `x5`), so Compose names it `<project>_<source>`. `undefined` for other mounts.
  */
 export function composeMountVolumeName(project: string, mount: unknown): string | undefined {
   let type: string | undefined;
@@ -890,18 +890,18 @@ export interface ComposeBuildModelRewrite extends ComposeModelRewrite {
 /**
  * The model of `devcontainer build --image-name <devspace image>` (and of `read-configuration`): the rewrites of
  * composeUpModel for every service, and for the dev service a build of its own image `<project>-<service>`, which the
- * CLI then tags as the devspace image (CLI 0.91.0, `build`: `NA=RA||_A.image||Mp(…)` … `qe(x,"tag",NA,WA)`):
+ * CLI then tags as the devspace image (CLI 0.92.0, `build`: `NA=RA||_A.image||y0(…)` … `qt(x,"tag",NA,WA)`):
  * - with a `build` in the repository: that build (with `dockerfile_inline` written to COMPOSE_DEV_DOCKERFILE, because
- *   the CLI reads the Dockerfile itself and knows only `build.dockerfile`: function `lp`,
- *   `dockerfilePath:r.dockerfile??"Dockerfile"`). A Dockerfile file too: its checked text (`p.dockerfiles`) is written
+ *   the CLI reads the Dockerfile itself and knows only `build.dockerfile`: function `u0`,
+ *   `dockerfilePath:i.dockerfile??"Dockerfile"`). A Dockerfile file too: its checked text (`p.dockerfiles`) is written
  *   to COMPOSE_DEV_DOCKERFILE. The CLI reads the path from the output of `docker compose config` of this model, which
  *   an escaping Compose prints with `$$`, while BuildKit reads the unescaped one: with a `$` in the path or the
  *   context, they would read two different files; and the file could change between the check and the build. Throws
  *   when the model run read no text for it (fail closed);
  * - image-only: a synthesized build `FROM <image>`. Otherwise the CLI names the image of the Features
- *   `vsc-<repository folder name>-<hash of the folder>` (function `vo`), the same name for every devspace of a
+ *   `vsc-<repository folder name>-<hash of the folder>` (function `Rs`), the same name for every devspace of a
  *   repository with that name, and a concurrent build of another devspace could move the tag.
- * The CLI resolves a relative `dockerfile` against the context (`f.path.isAbsolute(CA)?CA:xL.default.resolve(BA,CA)`);
+ * The CLI resolves a relative `dockerfile` against the context (`f.path.isAbsolute(CA)?CA:wx.default.resolve(BA,CA)`);
  * ours are absolute. With `prepared` (a prepare), the dev service builds the prepared devspace image and the other
  * built services carry prepared names (ComposePreparedImages). Throws like composeUpModel.
  */

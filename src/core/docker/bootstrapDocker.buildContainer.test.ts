@@ -110,7 +110,7 @@ describe('BootstrapDocker.buildImage in a container of the build image', () => {
     dockerfile,
     context: folder,
     labels: { 'nimblescape.devspaces.worker': 'true' },
-    buildArgs: { DEVCONTAINER_CLI_VERSION: '0.91.0' },
+    buildArgs: { DEVCONTAINER_CLI_VERSION: '0.92.0' },
     pull: true,
     ...extra,
   });
@@ -123,7 +123,7 @@ describe('BootstrapDocker.buildImage in a container of the build image', () => {
       socket,
       tag: 'devspaces-worker:abc',
       dockerfile: 'Dockerfile',
-      buildArgs: ['--label', 'nimblescape.devspaces.worker=true', '--build-arg', 'DEVCONTAINER_CLI_VERSION=0.91.0'],
+      buildArgs: ['--label', 'nimblescape.devspaces.worker=true', '--build-arg', 'DEVCONTAINER_CLI_VERSION=0.92.0'],
     });
 
   it.each([
@@ -238,7 +238,7 @@ describe('BootstrapDocker.buildImage in a container of the build image', () => {
       '--label',
       'nimblescape.devspaces.worker=true',
       '--build-arg',
-      'DEVCONTAINER_CLI_VERSION=0.91.0',
+      'DEVCONTAINER_CLI_VERSION=0.92.0',
       folder,
     ]);
     expect(classic?.options.input).toBeUndefined();

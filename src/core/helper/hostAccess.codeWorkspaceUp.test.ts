@@ -15,26 +15,26 @@ import { hostAccessReport, mountedVolumeNames } from '../policy';
 
 const bundle = fs.readFileSync(path.resolve(__dirname, '../../../node_modules/@devcontainers/cli/dist/spec-node/devContainersSpecCLI.js'), 'utf8');
 
-/** bo (the first pass of the CLI), Ni and Gp, and the workspace expression of IV, sliced from the bundle. */
+/** Is (the first pass of the CLI), cn and C0, and the workspace expression of rU, sliced from the bundle. */
 function loadCli() {
   class KA extends Error {
     constructor(options: { description: string }) {
       super(options.description);
     }
   }
-  const foStart = bundle.indexOf('function bo(e,A)');
-  const foSource = bundle.slice(foStart, bundle.indexOf('async function kb(', foStart));
-  const { bo } = new Function('ig', 'yb', 'Se', 'kA', `${foSource}\nreturn { bo };`)(path, crypto, { isUri: () => false }, KA) as {
-    bo: (context: Record<string, unknown>, value: unknown) => unknown;
+  const foStart = bundle.indexOf('function Is(t,e)');
+  const foSource = bundle.slice(foStart, bundle.indexOf('async function j6(', foStart));
+  const { Is } = new Function('Lo', 'h6', 'tt', 'he', `${foSource}\nreturn { Is };`)(path, crypto, { isUri: () => false }, KA) as {
+    Is: (context: Record<string, unknown>, value: unknown) => unknown;
   };
-  const riStart = bundle.indexOf('function Ni(e,A)');
-  const riSource = bundle.slice(riStart, bundle.indexOf('}', bundle.indexOf('function Gp(e)', riStart)) + 1);
-  const { Ni, Gp } = new Function('$L', `${riSource}\nreturn { Ni, Gp };`)(path.posix);
-  const kwStart = bundle.indexOf('E=A&&Ni(a.path,');
-  const kwSource = bundle.slice(kwStart, bundle.indexOf(':g)', kwStart) + 3);
+  const riStart = bundle.indexOf('function cn(t,e)');
+  const riSource = bundle.slice(riStart, bundle.indexOf('}', bundle.indexOf('function C0(t)', riStart)) + 1);
+  const { cn, C0 } = new Function('Hx', `${riSource}\nreturn { cn, C0 };`)(path.posix);
+  const kwStart = bundle.indexOf('d=e&&cn(A.path,');
+  const kwSource = bundle.slice(kwStart, bundle.indexOf(':u)', kwStart) + 3);
   const upWorkspace = (folder: string): { rootFolderPath: string } =>
-    new Function('Ni', 'Gp', 'AG', 'a', 'g', 'A', `let ${kwSource}; return E;`)(Ni, Gp, path.posix, { path: path.posix }, folder, { hostPath: folder });
-  return { bo, upWorkspace };
+    new Function('cn', 'C0', 'Qx', 'A', 'u', 'e', `let ${kwSource}; return d;`)(cn, C0, path.posix, { path: path.posix }, folder, { hostPath: folder });
+  return { Is, upWorkspace };
 }
 
 describe('a repository named *.code-workspace at `up`', () => {
@@ -51,7 +51,7 @@ describe('a repository named *.code-workspace at `up`', () => {
   };
 
   it('the checks see the mount that Docker gets', () => {
-    const docker = cli.bo(
+    const docker = cli.Is(
       { platform: 'linux', env: { HOME: '/root' }, localWorkspaceFolder: cli.upWorkspace(folder).rootFolderPath, containerWorkspaceFolder: folder },
       mount,
     );
