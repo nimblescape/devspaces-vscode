@@ -205,14 +205,14 @@ describe('installOwnDockerCli', () => {
     await expect(installOwnDockerCli({ folder, platform: 'linux', arch: 'arm', logger: silentLogger, pin: current, get })).rejects.toThrow('Docker publishes no Docker CLI for linux on arm');
   });
 
-  it('stops a download that receives no bytes for the stall time, and keeps nothing of it', async () => {
+  it('stops a download that receives no bytes in 5 tries of the stall time, and keeps nothing of it', async () => {
     const get: HttpGet = async () => ({
       statusCode: 200,
       headers: { 'content-length': String(archive.length) },
       body: new Readable({ read() {} }),
     });
-    await expect(installOwnDockerCli({ folder, platform: 'linux', arch: 'x64', logger: silentLogger, pin: current, get, stalledAfterMs: 50 })).rejects.toThrow(
-      `The download of ${url} received no bytes for 0 seconds.`,
+    await expect(installOwnDockerCli({ folder, platform: 'linux', arch: 'x64', logger: silentLogger, pin: current, get, stalledAfterMs: 50, resumeWaitMs: 1 })).rejects.toThrow(
+      `The download of ${url} stopped after 5 tries with 0 of ${archive.length} bytes, the last 5 tries without a new byte: The download of ${url} received no bytes for 0 seconds.`,
     );
     expect(fs.readdirSync(path.join(folder, '1.2.3'))).toEqual([]);
     // A cancel is no stall: the AbortError stays.

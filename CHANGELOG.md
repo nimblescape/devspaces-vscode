@@ -3,6 +3,10 @@
 Each section lists the changes of one released version. The release workflow
 takes the section of a version as the notes of its GitHub release.
 
+## 0.4.4
+
+**The download of the VM image continues after a cut:** on a slow network, the first setup on Windows failed with "The .wsl file of the VM of Devspaces could not be downloaded from ghcr.io/nimblescape/devspaces-vm: aborted" after about 9 minutes. ghcr.io sends the file through a link to its storage that is valid only for 5 to 10 minutes, and the download was cut when it took longer. A cut, or a minute without a byte, now ends only one try: the next try gets a new link from ghcr.io and continues at the byte received, until the file is complete; the SHA-256 of the pin still checks the whole file. The download fails only after 5 tries in a row without a new byte, and its message then says how many bytes arrived. The log has a line for each cut. The same applies to the disk of the Lima VM on macOS and Linux, to the new image of the VM at its replacement, and to the downloads of Lima and of the Docker CLI of Devspaces.
+
 ## 0.4.3
 
 **The first start on Windows no longer hangs at the build of the worker image:** on Windows, the build of the worker image stopped at "load remote build context" and never went on, so each start of a devspace waited until its time limit. The Docker CLI on Windows reaches the Docker pipe of Devspaces through a named pipe of Node.js, which cannot carry the end of the input of a command, so the build container never got the end of its build context. The Docker pipe of Devspaces now passes on that end itself, right after the build context, as the pipe does on macOS and Linux. The build command and its connections stay the same. This also applies to an SSH host on Windows while the window has its connection open.

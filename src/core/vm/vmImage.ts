@@ -74,12 +74,18 @@ export interface DownloadVmImageOptions {
   stalledAfterMs?: number;
   /** For tests. Default: nodeHttpsGet. */
   get?: HttpGet;
+  /** A sentence for the log at each cut of the download, which then continues (see `DownloadResumeOptions`). */
+  onNotice?: (message: string) => void;
+  /** For tests. Default: 1 second before the first new try after a cut. */
+  resumeWaitMs?: number;
 }
 
 /**
- * Downloads the file of `kind` of the pinned image for `arch` to `target`, and returns its entry of the pin. Throws
- * without such a file in the pin, when the registry gives no token, when the download or its check fails, when no byte
- * came for a minute, and with an AbortError when the signal aborts.
+ * Downloads the file of `kind` of the pinned image for `arch` to `target`, and returns its entry of the pin. A cut
+ * connection, or a minute without a byte, does not end the download: it continues at the byte received, with a new token
+ * (`DownloadResumeOptions`). Throws without such a file in the pin, when the registry gives no token for the first try,
+ * when the download or its check fails, after 5 tries in a row without a new byte, and with an AbortError when the signal
+ * aborts.
  */
 export async function downloadVmImage(options: DownloadVmImageOptions): Promise<VmImageFile & { version: string }> {
   const pin = options.pin ?? VM_IMAGE_PIN;
@@ -102,6 +108,13 @@ export async function downloadVmImage(options: DownloadVmImageOptions): Promise<
     signal,
     onProgress: options.onProgress,
     get,
+    // The link to the storage in the redirect of ghcr.io is valid only for 5 to 10 minutes, too short for a slow network.
+    // After a cut, a new token and a new redirect give a new link, and the download continues at the byte received.
+    resume: {
+      headers: async (renewSignal) => ({ Authorization: `Bearer ${await pullToken(host, repository, get, renewSignal)}` }),
+      ...(options.onNotice !== undefined ? { onNotice: options.onNotice } : {}),
+      ...(options.resumeWaitMs !== undefined ? { waitMs: options.resumeWaitMs } : {}),
+    },
   });
   return file;
 }

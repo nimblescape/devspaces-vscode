@@ -254,7 +254,14 @@ export class LimaSetup {
         onStep({ kind: 'download', received: kept, total: kept });
       } else {
         await this.step(() =>
-          (this.deps.downloadImage ?? downloadVmImage)({ kind: 'lima', arch, target: disk, signal, onProgress: (received, total) => onStep({ kind: 'download', received, total }) }),
+          (this.deps.downloadImage ?? downloadVmImage)({
+            kind: 'lima',
+            arch,
+            target: disk,
+            signal,
+            onProgress: (received, total) => onStep({ kind: 'download', received, total }),
+            onNotice: (message) => logger.info(message),
+          }),
         );
       }
       const machine = this.deps.machine ?? { totalMemory: os.totalmem(), cpus: os.availableParallelism() };

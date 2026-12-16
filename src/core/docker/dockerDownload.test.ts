@@ -245,3 +245,165 @@ describe('downloadFile with a SHA-256 and redirects to any HTTPS host', () => {
     expect(urls).toEqual([]);
   });
 });
+
+describe('downloadFile with resume after a cut', () => {
+  const URL_BLOB = 'https://ghcr.io/v2/nimblescape/devspaces-vm/blobs/sha256:1';
+  const STORAGE = 'https://pkg-containers.githubusercontent.com/ghcr1/blobs/sha256:1?se=1';
+  const FILE = Buffer.from('0123456789');
+  const sha256 = crypto.createHash('sha256').update(FILE).digest('hex');
+
+  interface Request {
+    url: string;
+    headers?: Record<string, string>;
+  }
+
+  /** A body that sends `data` and then fails like a connection that closed before the end of the body. */
+  function cutBody(data: Buffer): Readable {
+    let sent = false;
+    return new Readable({
+      read() {
+        if (sent) {
+          this.destroy(Object.assign(new Error('aborted'), { code: 'ECONNRESET' }));
+          return;
+        }
+        sent = true;
+        this.push(data);
+      },
+    });
+  }
+
+  /** ghcr.io redirects each request to the storage; `storage` answers the n-th request of the storage (from 0). */
+  function server(storage: (n: number, headers: Record<string, string> | undefined) => DownloadResponse | Error): { get: HttpGet; requests: Request[] } {
+    const requests: Request[] = [];
+    let n = 0;
+    return {
+      requests,
+      get: async (url, _signal, headers) => {
+        requests.push(headers === undefined ? { url } : { url, headers });
+        if (url === URL_BLOB) return respond(307, '', { location: STORAGE });
+        const answer = storage(n++, headers);
+        if (answer instanceof Error) throw answer;
+        return answer;
+      },
+    };
+  }
+
+  function partial(from: number): DownloadResponse {
+    return respond(206, FILE.subarray(from).toString(), { 'content-length': String(FILE.length - from), 'content-range': `bytes ${from}-${FILE.length - 1}/${FILE.length}` });
+  }
+
+  const base = { url: URL_BLOB, host: 'ghcr.io', expected: { sha256, size: FILE.length }, anyHttpsRedirect: true, maxBytes: FILE.length };
+
+  it('continues a cut download at the received byte, with a Range request to every host and new headers for the host', async () => {
+    const { get, requests } = server((n) => (n === 0 ? respond(200, cutBody(FILE.subarray(0, 4)), { 'content-length': '10' }) : partial(4)));
+    const notices: string[] = [];
+    const progress: number[] = [];
+    let tokens = 0;
+    await downloadFile({
+      ...base,
+      target,
+      get,
+      headers: { Authorization: 'Bearer first' },
+      onProgress: (received) => progress.push(received),
+      resume: { waitMs: 1, headers: async () => ({ Authorization: `Bearer renewed-${++tokens}` }), onNotice: (message) => notices.push(message) },
+    });
+    expect(fs.readFileSync(target)).toEqual(FILE);
+    expect(fs.readdirSync(dir)).toEqual(['Docker.dmg']);
+    expect(requests).toEqual([
+      { url: URL_BLOB, headers: { Authorization: 'Bearer first' } },
+      { url: STORAGE },
+      { url: URL_BLOB, headers: { Authorization: 'Bearer renewed-1', Range: 'bytes=4-' } },
+      { url: STORAGE, headers: { Range: 'bytes=4-' } },
+    ]);
+    expect(progress).toEqual([4, 10]);
+    expect(notices).toEqual([
+      `The download of ${URL_BLOB} was cut after 4 of 10 bytes: the connection closed before the end of the file (aborted). Try 2 continues at byte 4 in 0 seconds.`,
+    ]);
+  });
+
+  it('continues after a try without bytes for the stall time, and after HTTP status 503', async () => {
+    const { get } = server((n) => {
+      if (n === 0) {
+        const body = new PassThrough();
+        body.write(FILE.subarray(0, 3));
+        return respond(200, body, { 'content-length': '10' });
+      }
+      return n === 1 ? respond(503, 'busy') : partial(3);
+    });
+    const notices: string[] = [];
+    await downloadFile({ ...base, target, get, stalledAfterMs: 50, resume: { waitMs: 1, onNotice: (message) => notices.push(message) } });
+    expect(fs.readFileSync(target)).toEqual(FILE);
+    expect(notices).toEqual([
+      `The download of ${URL_BLOB} was cut after 3 of 10 bytes: The download of ${URL_BLOB} received no bytes for 0 seconds. Try 2 continues at byte 3 in 0 seconds.`,
+      `The download of ${URL_BLOB} was cut after 3 of 10 bytes: The download of ${STORAGE} failed with HTTP status 503. Try 3 continues at byte 3 in 0 seconds.`,
+    ]);
+  });
+
+  it('continues a body without Content-Length that ends before the pinned size', async () => {
+    const { get, requests } = server((n) => (n === 0 ? respond(200, FILE.subarray(0, 7).toString()) : partial(7)));
+    await downloadFile({ ...base, target, get, resume: { waitMs: 1 } });
+    expect(fs.readFileSync(target)).toEqual(FILE);
+    expect(requests.at(-1)).toEqual({ url: STORAGE, headers: { Range: 'bytes=7-' } });
+  });
+
+  it('starts again at the first byte when the server answers a Range request with the whole file', async () => {
+    const { get } = server((n) => (n === 0 ? respond(200, cutBody(FILE.subarray(0, 6)), { 'content-length': '10' }) : respond(200, FILE.toString(), { 'content-length': '10' })));
+    const notices: string[] = [];
+    await downloadFile({ ...base, target, get, resume: { waitMs: 1, onNotice: (message) => notices.push(message) } });
+    expect(fs.readFileSync(target)).toEqual(FILE);
+    expect(notices[1]).toBe(`The download of ${URL_BLOB} starts again at the first byte: the server does not continue it at byte 6.`);
+  });
+
+  it('fails after 5 tries in a row without a new byte, names the bytes received, and keeps nothing', async () => {
+    const reset = (): Error => Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' });
+    const { get, requests } = server((n) => (n === 0 ? respond(200, cutBody(FILE.subarray(0, 4)), { 'content-length': '10' }) : reset()));
+    await expect(downloadFile({ ...base, target, get, resume: { waitMs: 1 } })).rejects.toThrow(
+      `The download of ${URL_BLOB} stopped after 6 tries with 4 of 10 bytes, the last 5 tries without a new byte: read ECONNRESET`,
+    );
+    expect(requests.filter((request) => request.url === STORAGE)).toHaveLength(6);
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  it('ends at once on an answer that a new try cannot change: an HTTP error, or another range', async () => {
+    for (const answer of [respond(404, 'gone'), respond(206, 'x', { 'content-range': 'bytes 0-9/10' })]) {
+      const { get, requests } = server((n) => (n === 0 ? respond(200, cutBody(FILE.subarray(0, 4)), { 'content-length': '10' }) : answer));
+      await expect(downloadFile({ ...base, target, get, resume: { waitMs: 1 } })).rejects.toThrow(/HTTP status 404|answered a continuation at byte 4 with the range "bytes 0-9\/10"/);
+      expect(requests.filter((request) => request.url === STORAGE)).toHaveLength(2);
+      expect(fs.readdirSync(dir)).toEqual([]);
+    }
+  });
+
+  it('takes the bytes received as the whole file when the server has no byte behind them (HTTP status 416), without a known size', async () => {
+    const { get } = server((n) => (n === 0 ? respond(200, cutBody(FILE)) : respond(416, '', { 'content-range': `bytes */${FILE.length}` })));
+    await downloadFile({ ...base, target, get, expected: { sha256 }, resume: { waitMs: 1 } });
+    expect(fs.readFileSync(target)).toEqual(FILE);
+    const other = server((n) => (n === 0 ? respond(200, cutBody(FILE.subarray(0, 4))) : respond(416, '', { 'content-range': 'bytes */99' })));
+    await expect(downloadFile({ ...base, target, get: other.get, expected: { sha256 }, resume: { waitMs: 1 } })).rejects.toThrow(
+      `The download of ${STORAGE} failed with HTTP status 416 for a continuation at byte 4.`,
+    );
+  });
+
+  it('checks the whole file at the end, also when the continuation is of another file', async () => {
+    const { get } = server((n) =>
+      n === 0 ? respond(200, cutBody(FILE.subarray(0, 4)), { 'content-length': '10' }) : respond(206, 'XXXXXX', { 'content-range': 'bytes 4-9/10', 'content-length': '6' }),
+    );
+    await expect(downloadFile({ ...base, target, get, resume: { waitMs: 1 } })).rejects.toThrow('is not the file of its pin: 10 bytes with the SHA-256');
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  it('is cancelled during the wait before a new try, and keeps nothing', async () => {
+    const { get, requests } = server(() => respond(200, cutBody(FILE.subarray(0, 4)), { 'content-length': '10' }));
+    const controller = new AbortController();
+    const done = downloadFile({ ...base, target, get, signal: controller.signal, resume: { waitMs: 60_000, onNotice: () => controller.abort() } });
+    const error = await done.catch((e: unknown) => e);
+    expect(isAbortError(error)).toBe(true);
+    expect(requests.filter((request) => request.url === STORAGE)).toHaveLength(1);
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+
+  it('fails at the first cut without resume', async () => {
+    const { get } = server(() => respond(200, cutBody(FILE.subarray(0, 4)), { 'content-length': '10' }));
+    await expect(downloadFile({ ...base, target, get })).rejects.toThrow('aborted');
+    expect(fs.readdirSync(dir)).toEqual([]);
+  });
+});

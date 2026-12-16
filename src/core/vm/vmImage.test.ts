@@ -100,6 +100,45 @@ describe('downloadVmImage', () => {
     expect(requests).toEqual([{ url: TOKEN_URL }, { url: BLOB_URL, headers: { Authorization: 'Bearer djE6bmltYmxlc2NhcGU=' } }, { url: STORAGE_URL }]);
   });
 
+  it('takes a new token and a new link to the storage after a cut, and continues at the byte received', async () => {
+    const requests: Request[] = [];
+    let tokens = 0;
+    let storage = 0;
+    const get: HttpGet = async (url, _signal, headers) => {
+      requests.push(headers === undefined ? { url } : { url, headers });
+      if (url === TOKEN_URL) return { statusCode: 200, headers: {}, body: Readable.from([Buffer.from(JSON.stringify({ token: `token-${++tokens}` }))]) };
+      if (url === BLOB_URL) return { statusCode: 307, headers: { location: `${STORAGE_URL}-${tokens}` }, body: Readable.from([]) };
+      if (storage++ === 0) {
+        let sent = false;
+        const body = new Readable({
+          read() {
+            if (sent) return void this.destroy(Object.assign(new Error('aborted'), { code: 'ECONNRESET' }));
+            sent = true;
+            this.push(DISK.subarray(0, 5));
+          },
+        });
+        return { statusCode: 200, headers: { 'content-length': String(DISK.length) }, body };
+      }
+      const rest = DISK.subarray(5);
+      return { statusCode: 206, headers: { 'content-length': String(rest.length), 'content-range': `bytes 5-${DISK.length - 1}/${DISK.length}` }, body: Readable.from([rest]) };
+    };
+    const notices: string[] = [];
+    const target = path.join(folder, 'disk.qcow2');
+    await downloadVmImage({ kind: 'lima', arch: 'arm64', target, pin: PIN, get, resumeWaitMs: 1, onNotice: (message) => notices.push(message) });
+    expect(fs.readFileSync(target)).toEqual(DISK);
+    expect(requests).toEqual([
+      { url: TOKEN_URL },
+      { url: BLOB_URL, headers: { Authorization: 'Bearer token-1' } },
+      { url: `${STORAGE_URL}-1` },
+      { url: TOKEN_URL },
+      { url: BLOB_URL, headers: { Authorization: 'Bearer token-2', Range: 'bytes=5-' } },
+      { url: `${STORAGE_URL}-2`, headers: { Range: 'bytes=5-' } },
+    ]);
+    expect(notices).toEqual([
+      `The download of ${BLOB_URL} was cut after 5 of ${DISK.length} bytes: the connection closed before the end of the file (aborted). Try 2 continues at byte 5 in 0 seconds.`,
+    ]);
+  });
+
   it('keeps nothing of a file with another digest, and fails without a token or without a file in the pin', async () => {
     const target = path.join(folder, 'disk.qcow2');
     const other = registry({ [TOKEN_URL]: { status: 200, body: '{"token":"t"}' }, [BLOB_URL]: { status: 200, body: Buffer.from('another disk!!!') } });

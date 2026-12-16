@@ -738,8 +738,8 @@ export class WslSetup {
   }
 
   /**
-   * The download from ghcr.io (downloadVmImage), checked against the SHA-256 of the pin; it stops when no bytes arrive
-   * for a minute. The file of an earlier setup that WSL could not register (`vmUnavailable`) is used again when it has
+   * The download from ghcr.io (downloadVmImage), checked against the SHA-256 of the pin; after a cut, or a minute without
+   * a byte, it continues at the byte received, and it stops after 5 tries in a row without a new byte. The file of an earlier setup that WSL could not register (`vmUnavailable`) is used again when it has
    * the SHA-256 of the pin.
    */
   private async downloadImage(image: WslImage, file: string, onStep: (step: WslSetupStep) => void, signal?: AbortSignal): Promise<void> {
@@ -760,6 +760,7 @@ export class WslSetup {
         pin: this.deps.pin,
         stalledAfterMs: this.deps.stalledAfterMs,
         onProgress: (received, total) => onStep({ kind: 'download', received, total: total ?? image.size }),
+        onNotice: (message) => this.deps.logger.info(message),
       });
     } catch (error) {
       if (signal?.aborted) throw abortError();

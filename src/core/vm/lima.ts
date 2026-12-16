@@ -108,10 +108,12 @@ export interface InstallLimaOptions {
   onProgress?: (received: number, total: number | undefined) => void;
   /** For tests: another pin than limaPin.json. */
   pin?: LimaPin;
-  /** For tests. Default: 30 seconds without a byte stop the download. */
+  /** For tests. Default: 30 seconds without a byte end a try of the download. */
   stalledAfterMs?: number;
   /** For tests. Default: nodeHttpsGet. */
   get?: HttpGet;
+  /** For tests. Default: 1 second before the first new try after a cut. */
+  resumeWaitMs?: number;
 }
 
 /** The installs that run in this extension host, by the folder of the version. */
@@ -160,6 +162,8 @@ async function installNow(options: InstallLimaOptions, download: LimaFile & { ve
       signal: options.signal,
       onProgress: options.onProgress,
       get: options.get,
+      // The link to the storage of github.com in its redirect is valid only for a few minutes: a cut continues with a new one.
+      resume: { onNotice: (message) => logger.info(message), ...(options.resumeWaitMs !== undefined ? { waitMs: options.resumeWaitMs } : {}) },
     });
     for (const entry of ['bin/limactl', download.guestAgent]) {
       const file = path.join(part, ...entry.split('/'));
