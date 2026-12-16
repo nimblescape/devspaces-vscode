@@ -216,6 +216,12 @@ export interface Devspace {
    */
   repositoryRemovalFrom?: string;
   /**
+   * The days of deletedRepositoriesDays that the notification of repositoryRemovalFrom announced (R-DS-012). Another
+   * value of the setting starts the days again, with a new notification, so that no removal comes before an announced
+   * day. Removed with repositoryRemovalFrom.
+   */
+  repositoryRemovalDays?: number;
+  /**
    * Keep Devspace: the user keeps this devspace although its repository is gone, so it is never removed by itself.
    * Removed with repositoryGoneSince, and by Allow Automatic Removal.
    */

@@ -67,14 +67,15 @@ function timeOf(value: string | undefined): number | undefined {
 
 /**
  * The days of the removal count again from the next check (with a new notification): they never counted (the setting
- * was `ask` or `keep` until now), or no check found the repository gone for more than `days` days (VS Code was closed,
- * the devspace was on another Docker host, its owner was outside the setting owners, nobody was signed in), so that
- * no removal comes without a notice of its day.
+ * was `ask` or `keep` until now), the setting deletedRepositoriesDays changed since the notification of the day, or no
+ * check found the repository gone for more than `days` days (VS Code was closed, the devspace was on another Docker
+ * host, its owner was outside the setting owners, nobody was signed in), so that no removal comes without a notice of
+ * its day, and none before it.
  */
-function countsAgain(devspace: Pick<Devspace, 'repositoryGoneCheckedAt' | 'repositoryRemovalFrom'>, days: number, now: number): boolean {
+function countsAgain(devspace: Pick<Devspace, 'repositoryGoneCheckedAt' | 'repositoryRemovalFrom' | 'repositoryRemovalDays'>, days: number, now: number): boolean {
   const from = timeOf(devspace.repositoryRemovalFrom);
   const checked = timeOf(devspace.repositoryGoneCheckedAt);
-  return from === undefined || checked === undefined || now - checked > days * DAY_MS;
+  return from === undefined || devspace.repositoryRemovalDays !== days || checked === undefined || now - checked > days * DAY_MS;
 }
 
 /**
@@ -113,7 +114,7 @@ export function deletedRepositoriesOf(settings: Pick<ExtensionSettings, 'deleted
  * (countsAgain), it comes `days` days after `now`, as the next check announces it.
  */
 export function removalPlan(
-  devspace: Pick<Devspace, 'repositoryGoneSince' | 'repositoryGoneCheckedAt' | 'repositoryRemovalFrom' | 'keepWhenRepositoryGone'>,
+  devspace: Pick<Devspace, 'repositoryGoneSince' | 'repositoryGoneCheckedAt' | 'repositoryRemovalFrom' | 'repositoryRemovalDays' | 'keepWhenRepositoryGone'>,
   settings: Pick<ExtensionSettings, 'deletedRepositories' | 'deletedRepositoriesDays'>,
   work: WorkState,
   now: number,
@@ -152,8 +153,9 @@ export function automaticRemovalRefusal(devspace: Devspace, hasFiles: boolean): 
  * - `gone`: the first one records its time (repositoryGoneSince), and each one the time of the check
  *   (repositoryGoneCheckedAt). The days of the removal (repositoryRemovalFrom) start at the check that announces the day
  *   of the removal: with the setting `remove`, without Keep Devspace, without work that is not on GitHub (`workOf`,
- *   as the row shows it), and when they never counted or count again (countsAgain). Otherwise no day is announced, and
- *   the days do not count: a later check announces them when all of this holds;
+ *   as the row shows it), and when they never counted or count again (countsAgain), with the days of the setting
+ *   (repositoryRemovalDays). Otherwise no day is announced, and the days do not count: a later check announces them
+ *   when all of this holds;
  * - `unknown`, and a devspace without an answer: nothing changes.
  * Returns the IDs of the devspaces whose repository this check found gone for the first time (`first`), and of those
  * whose day of removal it announces (`announced`).
@@ -177,6 +179,7 @@ export function applyRepositoryAnswers(
       delete devspace.repositoryGoneSince;
       delete devspace.repositoryGoneCheckedAt;
       delete devspace.repositoryRemovalFrom;
+      delete devspace.repositoryRemovalDays;
       delete devspace.keepWhenRepositoryGone;
       continue;
     }
@@ -184,12 +187,15 @@ export function applyRepositoryAnswers(
       devspace.repositoryGoneSince = now;
       delete devspace.repositoryGoneCheckedAt;
       delete devspace.repositoryRemovalFrom;
+      delete devspace.repositoryRemovalDays;
       first.push(devspace.id);
     }
     if (mode !== 'remove' || devspace.keepWhenRepositoryGone === true || workOf(devspace) !== 'none') {
       delete devspace.repositoryRemovalFrom;
+      delete devspace.repositoryRemovalDays;
     } else if (countsAgain(devspace, days, nowTime)) {
       devspace.repositoryRemovalFrom = now;
+      devspace.repositoryRemovalDays = days;
       announced.push(devspace.id);
     }
     devspace.repositoryGoneCheckedAt = now;

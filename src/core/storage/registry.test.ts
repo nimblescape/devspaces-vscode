@@ -263,20 +263,20 @@ describe('DevspaceRegistry reading', () => {
     writeRaw({
       version: 1,
       devspaces: [
-        devspace(ID_A, 'o/a', { repositoryId: 'R_kgDOabc', repositoryGoneSince: T, repositoryGoneCheckedAt: T, repositoryRemovalFrom: T, keepWhenRepositoryGone: true }),
+        devspace(ID_A, 'o/a', { repositoryId: 'R_kgDOabc', repositoryGoneSince: T, repositoryGoneCheckedAt: T, repositoryRemovalFrom: T, repositoryRemovalDays: 7, keepWhenRepositoryGone: true }),
         devspace(ID_B, 'o/b'),
-        { ...devspace(ID_C, 'o/c'), repositoryId: 'R kg', repositoryGoneSince: 'yesterday', repositoryGoneCheckedAt: 'now', repositoryRemovalFrom: 'soon', keepWhenRepositoryGone: 'yes' },
-        { ...devspace(ID_D, 'o/d'), repositoryId: 'R_' + 'a'.repeat(100), repositoryGoneSince: 5, repositoryGoneCheckedAt: 5, repositoryRemovalFrom: null },
+        { ...devspace(ID_C, 'o/c'), repositoryId: 'R kg', repositoryGoneSince: 'yesterday', repositoryGoneCheckedAt: 'now', repositoryRemovalFrom: 'soon', repositoryRemovalDays: 2.5, keepWhenRepositoryGone: 'yes' },
+        { ...devspace(ID_D, 'o/d'), repositoryId: 'R_' + 'a'.repeat(100), repositoryGoneSince: 5, repositoryGoneCheckedAt: 5, repositoryRemovalFrom: null, repositoryRemovalDays: 91 },
       ],
     });
     const registry = new DevspaceRegistry(paths);
     const list = await registry.list();
-    const fields = ['repositoryId', 'repositoryGoneSince', 'repositoryGoneCheckedAt', 'repositoryRemovalFrom', 'keepWhenRepositoryGone'] as const;
+    const fields = ['repositoryId', 'repositoryGoneSince', 'repositoryGoneCheckedAt', 'repositoryRemovalFrom', 'repositoryRemovalDays', 'keepWhenRepositoryGone'] as const;
     expect(list.map((entry) => fields.map((field) => entry[field]))).toEqual([
-      ['R_kgDOabc', T, T, T, true],
-      [undefined, undefined, undefined, undefined, undefined],
-      [undefined, undefined, undefined, undefined, undefined],
-      [undefined, undefined, undefined, undefined, undefined],
+      ['R_kgDOabc', T, T, T, 7, true],
+      [undefined, undefined, undefined, undefined, undefined, undefined],
+      [undefined, undefined, undefined, undefined, undefined, undefined],
+      [undefined, undefined, undefined, undefined, undefined, undefined],
     ]);
     for (const key of fields) expect(key in list[2], key).toBe(false);
   });

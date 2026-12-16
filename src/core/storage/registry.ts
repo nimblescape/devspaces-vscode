@@ -482,6 +482,7 @@ const OPTIONAL_FIELDS: ReadonlyArray<readonly [keyof Devspace, Check]> = [
   ['repositoryGoneSince', (value) => isString(value) && Number.isFinite(Date.parse(value))],
   ['repositoryGoneCheckedAt', (value) => isString(value) && Number.isFinite(Date.parse(value))],
   ['repositoryRemovalFrom', (value) => isString(value) && Number.isFinite(Date.parse(value))],
+  ['repositoryRemovalDays', (value) => typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 90],
   ['keepWhenRepositoryGone', (value) => typeof value === 'boolean'],
 ];
 

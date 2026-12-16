@@ -431,7 +431,7 @@ describe('Sidebar', () => {
     const since = iso(NOW - 2 * 86_400_000);
     const clean = { branch: 'main', uncommittedFiles: 0, unpushedCommits: 0, stashes: 0, recordedAt: iso(NOW - 60_000) };
     // Its days count from the check that announced them, two days ago.
-    await h.registry.add(devspace(GONE, 'acme/gone', { repositoryGoneSince: since, repositoryRemovalFrom: since, repositoryGoneCheckedAt: iso(NOW - 3_600_000), gitSummary: clean }));
+    await h.registry.add(devspace(GONE, 'acme/gone', { repositoryGoneSince: since, repositoryRemovalFrom: since, repositoryRemovalDays: 7, repositoryGoneCheckedAt: iso(NOW - 3_600_000), gitSummary: clean }));
     await h.registry.add(devspace(OLD, 'acme/old', { repositoryGoneSince: since, gitSummary: { ...clean, unpushedCommits: 1 } }));
     await h.registry.add(devspace(FAILS, 'acme/fails', { repositoryGoneSince: since, keepWhenRepositoryGone: true, gitSummary: clean }));
     await h.registry.add(devspace(API, 'acme/api', { repositoryGoneSince: since }));

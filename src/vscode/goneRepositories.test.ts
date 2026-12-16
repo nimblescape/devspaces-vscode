@@ -229,7 +229,7 @@ describe('GoneRepositories: an answer "found"', () => {
 describe('GoneRepositories: the automatic removal', () => {
   const since = '2026-12-09T08:00:00.000Z';
   // Gone since 9 Dec, its day announced then, and checked again one hour ago: its day (16 Dec 08:00) has come.
-  const counting: Partial<Devspace> = { repositoryGoneSince: since, repositoryRemovalFrom: since, repositoryGoneCheckedAt: new Date(T0 - 60 * 60 * 1000).toISOString() };
+  const counting: Partial<Devspace> = { repositoryGoneSince: since, repositoryRemovalFrom: since, repositoryRemovalDays: 7, repositoryGoneCheckedAt: new Date(T0 - 60 * 60 * 1000).toISOString() };
 
   it('removes a stopped devspace without work after the days, when a new read of the states reached the engine', async () => {
     await seed(devspace(ID_A, 'acme/shop', counting));
@@ -249,7 +249,7 @@ describe('GoneRepositories: the automatic removal', () => {
 
   it('removes nothing before the days passed, with another answer, or with the settings ask and keep', async () => {
     const sixDaysAgo = new Date(T0 - 6 * DAY).toISOString();
-    await seed(devspace(ID_A, 'acme/shop', { repositoryGoneSince: sixDaysAgo, repositoryRemovalFrom: sixDaysAgo, repositoryGoneCheckedAt: new Date(T0 - DAY).toISOString() }));
+    await seed(devspace(ID_A, 'acme/shop', { repositoryGoneSince: sixDaysAgo, repositoryRemovalFrom: sixDaysAgo, repositoryRemovalDays: 7, repositoryGoneCheckedAt: new Date(T0 - DAY).toISOString() }));
     rows = [row((await registry.get(ID_A))!)];
     await handler().onChecked(gone());
     expect(remove).not.toHaveBeenCalled();
@@ -371,7 +371,7 @@ describe('GoneRepositories: the notice of the day before each removal', () => {
 
   it('announces a new day, and removes nothing, after more than the days without a check', async () => {
     // Its day (8 Dec) passed while no check ran for 9 days (VS Code was closed, another Docker host was selected).
-    await seed(devspace(ID_A, 'acme/shop', { repositoryGoneSince: since, repositoryRemovalFrom: since, repositoryGoneCheckedAt: new Date(T0 - 9 * DAY).toISOString() }));
+    await seed(devspace(ID_A, 'acme/shop', { repositoryGoneSince: since, repositoryRemovalFrom: since, repositoryRemovalDays: 7, repositoryGoneCheckedAt: new Date(T0 - 9 * DAY).toISOString() }));
     rows = [row((await registry.get(ID_A))!)];
     await handler().onChecked(gone());
     expect(remove).not.toHaveBeenCalled();
@@ -379,8 +379,19 @@ describe('GoneRepositories: the notice of the day before each removal', () => {
     expect(shown[0].message).toContain('removes its devspace on 23 Dec 2026');
   });
 
+  it('announces a new day, and removes nothing before it, after fewer days in the setting', async () => {
+    // Announced on 1 Dec with 30 days (31 Dec); now the setting says 3 days, which would have passed on 4 Dec.
+    await seed(devspace(ID_A, 'acme/shop', { repositoryGoneSince: since, repositoryRemovalFrom: since, repositoryRemovalDays: 30, repositoryGoneCheckedAt: new Date(T0 - DAY).toISOString() }));
+    settings = { deletedRepositoriesDays: 3 } as ExtensionSettings;
+    rows = [row((await registry.get(ID_A))!)];
+    await handler().onChecked(gone());
+    expect(remove).not.toHaveBeenCalled();
+    expect(shown).toHaveLength(1);
+    expect(shown[0].message).toContain('removes its devspace on 19 Dec 2026');
+  });
+
   it('announces a new day after Allow Automatic Removal', async () => {
-    await seed(devspace(ID_A, 'acme/shop', { repositoryGoneSince: since, repositoryRemovalFrom: since, repositoryGoneCheckedAt: new Date(T0 - DAY).toISOString(), keepWhenRepositoryGone: true }));
+    await seed(devspace(ID_A, 'acme/shop', { repositoryGoneSince: since, repositoryRemovalFrom: since, repositoryRemovalDays: 7, repositoryGoneCheckedAt: new Date(T0 - DAY).toISOString(), keepWhenRepositoryGone: true }));
     rows = [row((await registry.get(ID_A))!)];
     const gr = handler();
     await gr.onChecked(gone());
@@ -395,7 +406,7 @@ describe('GoneRepositories: the notice of the day before each removal', () => {
   });
 
   it('records nothing and removes nothing while the list of the devspaces waits for its restore', async () => {
-    const counting = devspace(ID_A, 'acme/shop', { repositoryGoneSince: since, repositoryRemovalFrom: since, repositoryGoneCheckedAt: new Date(T0 - DAY).toISOString() });
+    const counting = devspace(ID_A, 'acme/shop', { repositoryGoneSince: since, repositoryRemovalFrom: since, repositoryRemovalDays: 7, repositoryGoneCheckedAt: new Date(T0 - DAY).toISOString() });
     // An invalid entry: the next write would drop it, so the registry is not clean.
     fs.writeFileSync(new StoragePaths(root).registry, JSON.stringify({ version: 1, devspaces: [counting, { id: 'broken' }] }));
     rows = [row(counting)];

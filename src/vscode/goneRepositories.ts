@@ -122,6 +122,7 @@ export class GoneRepositories {
       else delete devspace.keepWhenRepositoryGone;
       // The days of a removal count again from the next check, which announces its day.
       delete devspace.repositoryRemovalFrom;
+      delete devspace.repositoryRemovalDays;
     });
     if (entry !== undefined) this.deps.logger.info(`${kept ? 'Keep Devspace' : 'Allow Automatic Removal'}: the devspace of ${entry.repository}.`);
     await this.deps.render();
