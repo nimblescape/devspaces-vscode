@@ -1516,46 +1516,52 @@ export class Controller implements vscode.Disposable {
       return;
     }
     let openInstead = false;
-    await this.operation(
-      this.operationKey(target),
-      'Delete',
-      async () => {
-        // The check of Delete and its questions run in the worker of the Docker host (deleteCheck.ts: the Git state,
-        // the data of services, the volumes that Delete may remove); the coordination of the windows below stays here.
-        const otherWindow = await this.connectedInOtherWindow(devspace.id);
-        const recordedBefore = (await this.deps.registry.get(devspace.id))?.gitSummary?.recordedAt;
-        const decision = await runWithProgress({
-          title: ControllerTexts.checkingChanges(repository),
-          cancellable: true,
-          task: (progress, signal) => this.deps.service.deleteCheckInWorker(devspace.id, { progress, signal, repository, otherWindow }),
-        });
-        if (decision.decision === 'open') openInstead = true;
-        if (decision.decision !== 'delete') {
-          await this.markUsedAfterCheck(devspace.id, recordedBefore);
-          return;
-        }
-        const additionalVolumesToRemove = decision.additionalVolumesToRemove;
-        // Delete is possible in every state; during an operation of another window it runs afterwards.
-        if (!(await this.waitForOtherWindowOperation(repository, devspace.id))) return;
-        const current = await this.deps.registry.get(devspace.id);
-        if (!current) {
-          this.logger.info(`The devspace of ${repository} does not exist anymore. Nothing is deleted.`);
-          return;
-        }
-        const request: HandOffRequest = { operation: 'delete', reason: 'manual', additionalVolumesToRemove };
-        if (this.isAttachedHere(current)) {
-          await this.handOffNow(repository, current, request, 'delete');
-          return;
-        }
-        // A window that is connected closes its connection first.
-        if (await this.connectedInOtherWindow(current.id)) {
-          await this.requestOtherWindowHandOff(repository, current, request);
-          return;
-        }
-        await this.deleteWithProgress(repository, current, additionalVolumesToRemove);
-      },
-      { retry: this.retryOn(devspace, () => this.delete({ kind: 'devspace', devspaceId: devspace.id })) },
-    );
+    // The Git state recorded before the check of Delete; `checked`: the check started (markUsedAfterCheck).
+    let recordedBefore: string | undefined;
+    let checked = false;
+    try {
+      await this.operation(
+        this.operationKey(target),
+        'Delete',
+        async () => {
+          // The check of Delete and its questions run in the worker of the Docker host (deleteCheck.ts: the Git state,
+          // the data of services, the volumes that Delete may remove); the coordination of the windows below stays here.
+          const otherWindow = await this.connectedInOtherWindow(devspace.id);
+          recordedBefore = (await this.deps.registry.get(devspace.id))?.gitSummary?.recordedAt;
+          checked = true;
+          const decision = await runWithProgress({
+            title: ControllerTexts.checkingChanges(repository),
+            cancellable: true,
+            task: (progress, signal) => this.deps.service.deleteCheckInWorker(devspace.id, { progress, signal, repository, otherWindow }),
+          });
+          if (decision.decision === 'open') openInstead = true;
+          if (decision.decision !== 'delete') return;
+          const additionalVolumesToRemove = decision.additionalVolumesToRemove;
+          // Delete is possible in every state; during an operation of another window it runs afterwards.
+          if (!(await this.waitForOtherWindowOperation(repository, devspace.id))) return;
+          const current = await this.deps.registry.get(devspace.id);
+          if (!current) {
+            this.logger.info(`The devspace of ${repository} does not exist anymore. Nothing is deleted.`);
+            return;
+          }
+          const request: HandOffRequest = { operation: 'delete', reason: 'manual', additionalVolumesToRemove };
+          if (this.isAttachedHere(current)) {
+            await this.handOffNow(repository, current, request, 'delete');
+            return;
+          }
+          // A window that is connected closes its connection first.
+          if (await this.connectedInOtherWindow(current.id)) {
+            await this.requestOtherWindowHandOff(repository, current, request);
+            return;
+          }
+          await this.deleteWithProgress(repository, current, additionalVolumesToRemove);
+        },
+        { retry: this.retryOn(devspace, () => this.delete({ kind: 'devspace', devspaceId: devspace.id })) },
+      );
+    } finally {
+      // Every path that leaves the devspace in place: no to the question, a cancel, an error, a refused hand-off.
+      if (checked) await this.markUsedAfterCheck(devspace.id, recordedBefore);
+    }
     if (openInstead) {
       const fresh = await this.deps.registry.get(devspace.id);
       if (fresh) {
@@ -1565,7 +1571,7 @@ export class Controller implements vscode.Disposable {
   }
 
   /**
-   * After a check of Delete that deleted nothing: when the check recorded the Git state of the running dev container
+   * After a check of Delete that left the devspace in place: when the check recorded the Git state of the running dev container
    * (its `recordedAt` is not `recordedBefore`), the devspace stays in use after that record. So it is marked as seen in
    * use after it (DevspaceRegistry.markSeenInUse), and the record does not count as the state after its last use
    * (recordedWork): the automatic removal of a devspace whose repository is gone (R-DS-012) waits for the record of its

@@ -1859,6 +1859,20 @@ describe('Delete', () => {
     h.service.deleteCheckInWorker.mockResolvedValueOnce({ decision: 'cancel' });
     await run('delete', row('acme/api', devspace()));
     expect((await h.registry.get(ENV_ID))?.lastSeenInUseAt).toBe(seen);
+
+    // Also when the user confirmed, but the removal failed and the devspace stays.
+    const later = iso(NOW + 120_000);
+    h.clock.now = () => NOW + 120_000;
+    h.service.deleteCheckInWorker.mockImplementationOnce(async (id: string) => {
+      await h.registry.updateDevspace(id, (entry) => {
+        entry.gitSummary = { branch: 'main', uncommittedFiles: 0, unpushedCommits: 0, stashes: 0, recordedAt: later };
+      });
+      return { decision: 'delete', additionalVolumesToRemove: [] };
+    });
+    h.service.deleteInWorker.mockRejectedValueOnce(new Error('Cannot connect to the Docker daemon'));
+    await run('delete', row('acme/api', devspace()));
+    const failed = (await h.registry.get(ENV_ID))!;
+    expect(Date.parse(failed.lastSeenInUseAt!)).toBeGreaterThan(Date.parse(later));
   });
 
   it('with nothing recorded, the plain confirmation follows and Delete deletes', async () => {

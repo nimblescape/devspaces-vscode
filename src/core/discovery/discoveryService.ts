@@ -685,6 +685,9 @@ export class DiscoveryService {
    * Throws when the query failed.
    */
   async lookUpRepository(repository: string, token: string, signal?: AbortSignal): Promise<RepositoryInfo | 'notFound' | 'noAccess'> {
+    // `repository(owner:, name:)` follows renames by default (its argument followRenames): a repository that was
+    // renamed or moved to another owner, also before the devspace recorded its ID, answers under its current name, so
+    // only a repository that is gone for the account (deleted, or no access) answers NOT_FOUND (R-DS-012).
     const { owner, name } = splitRepository(repository);
     const result = await this.api.graphql<RepositoryData>(REPOSITORY_QUERY, { owner, name }, token, signal);
     if (result.errors) this.logger.info(`Repository ${repository}: ${describeGraphQLErrors(result.errors)}`);
