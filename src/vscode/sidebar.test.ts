@@ -411,7 +411,7 @@ describe('Sidebar', () => {
   });
 
   // A repository deleted and created again under the same name: the old ID is gone, but the name is on GitHub.
-  it('does not count a devspace as gone while GitHub lists a repository of its name with another ID', async () => {
+  it('gives a devspace the repository of its name when GitHub lists one with another ID', async () => {
     const ID_LISTED = '55555555-5555-4555-8555-555555555555';
     const ID_FOUND = '66666666-6666-4666-8666-666666666666';
     const ID_GONE = '77777777-7777-4777-8777-777777777777';
@@ -426,9 +426,9 @@ describe('Sidebar', () => {
     await h.sidebar.initialize();
     await h.sidebar.refreshDiscovery();
     expect(Object.fromEntries(answers[0])).toEqual({
-      // In the list, and found by the lookup by name: not gone.
-      [ID_LISTED]: { kind: 'unknown' },
-      [ID_FOUND]: { kind: 'unknown' },
+      // In the list, and found by the lookup by name: the devspace takes that repository and its ID.
+      [ID_LISTED]: { kind: 'found', id: 'R_new_api' },
+      [ID_FOUND]: { kind: 'found', id: 'R_new_web' },
       // Neither the ID nor the name: gone.
       [ID_GONE]: { kind: 'gone' },
     });

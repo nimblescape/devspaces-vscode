@@ -276,7 +276,9 @@ export function registryOpenRecords(registry: Pick<DevspaceRegistry, 'add' | 're
         if (lifecycleMarkClears(entry.lifecycleIncomplete, finish.lifecycleMarkRead, finish.lifecycleRanFor)) delete entry.lifecycleIncomplete;
         if (finish.remoteUser) entry.remoteUser = finish.remoteUser;
         entry.remoteWorkspaceFolder = finish.remoteWorkspaceFolder;
-        if (finish.gitSummary) entry.gitSummary = finish.gitSummary;
+        // With the time of the clock of this window, as the last use (recordedWork, R-DS-012): the clock of the Docker
+        // host that read it may differ.
+        if (finish.gitSummary) entry.gitSummary = { ...finish.gitSummary, recordedAt: isoTime(view.clock) };
         // The own mark, and a mark that an ended window left behind (it protects nothing, see markBlocker). A live mark of
         // another window stays.
         if (entry.busy && (isOwnMark(entry.busy) || !otherWindowMarkIsLive(entry.busy, view, finish.liveness))) delete entry.busy;

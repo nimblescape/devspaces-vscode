@@ -35,7 +35,8 @@ import { showRepositoryGroupsWarning } from './settings';
 import type { SessionCoordinator } from './sessionCoordinator';
 import { dockerStoppedRuntime, devspaceIdsOf, liveBusyDevspaceIds } from './sidebarData';
 import { CoalescingTask, mapLimit } from './tasks';
-import { findRepositoryInfo, listedRepositories, ownerTrust, pickerRepositories, repositoriesToLookUp, nameOnGitHub, repositoryAnswerOf, repositoryKey } from './targets';
+import { isRepositoryNodeId } from '../core/names';
+import { findRepositoryInfo, listedRepositories, ownerTrust, pickerRepositories, repositoriesToLookUp, repositoryAnswerOf, repositoryKey, repositoryOfName } from './targets';
 import { buildTreeModel, repositoryEntriesOf, type DevspaceRuntime, type OwnerGroup, type StatesUnknown, type TreeInput } from './treeModel';
 import { REPOSITORIES_VIEW_ID, type RepositoriesTreeProvider } from './treeView';
 
@@ -962,11 +963,12 @@ export class Sidebar implements vscode.Disposable {
           );
           for (const devspace of byId) {
             const repository = found.get(devspace.repositoryId as string);
-            if (repository === null && nameOnGitHub(devspace.repository, listed, lookups)) {
-              // Its repository is gone, but GitHub lists one of its name (deleted and created again, or another one):
-              // the devspace may be used with it, so it does not count as gone while that name exists.
-              this.deps.logger.info(`GitHub no longer returns the repository of the devspace of ${devspace.repository} by its ID, but lists a repository of that name: the devspace does not count as gone.`);
-              answers.set(devspace.id, { kind: 'unknown' });
+            const ofName = repository === null ? repositoryOfName(devspace.repository, listed, lookups) : undefined;
+            if (ofName !== undefined) {
+              // Its repository is gone, but GitHub lists one of its name (deleted and created again): the clone of the
+              // devspace points to that name, so the devspace takes that repository (and its ID) and is not gone.
+              this.deps.logger.info(`GitHub no longer returns the repository of the devspace of ${devspace.repository} by its ID, but lists a repository of that name: the devspace takes that repository.`);
+              answers.set(devspace.id, { kind: 'found', ...(isRepositoryNodeId(ofName.id) ? { id: ofName.id } : {}) });
               continue;
             }
             answers.set(devspace.id, repository === undefined ? { kind: 'unknown' } : repository === null ? { kind: 'gone' } : { kind: 'found', id: repository.id });

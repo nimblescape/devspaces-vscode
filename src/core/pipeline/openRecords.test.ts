@@ -280,9 +280,11 @@ describe('the registry writes of the open', () => {
     const finish = { lastUsedAt: '2026-10-04T12:00:00.000Z', remoteWorkspaceFolder: '/workspaces/api', liveness: live };
 
     it('records the last use and the container facts; Close and Keep Running ends', async () => {
-      const summary: GitSummary = { branch: 'main', uncommittedFiles: 1, unpushedCommits: 0, stashes: 0, recordedAt: '2026-10-04T12:00:00.000Z' };
+      // The clock of the Docker host that read the Git state runs ahead.
+      const summary: GitSummary = { branch: 'main', uncommittedFiles: 1, unpushedCommits: 0, stashes: 0, recordedAt: '2026-10-04T12:10:00.000Z' };
       const result = await setup({ keepRunningOnce: true }).records.openFinished(ID, { ...finish, remoteUser: 'node', gitSummary: summary });
-      expect(result).toMatchObject({ lastUsedAt: finish.lastUsedAt, remoteUser: 'node', remoteWorkspaceFolder: '/workspaces/api', gitSummary: summary });
+      // It is recorded with the time of the clock of this window (R-DS-012: compared with the last use).
+      expect(result).toMatchObject({ lastUsedAt: finish.lastUsedAt, remoteUser: 'node', remoteWorkspaceFolder: '/workspaces/api', gitSummary: { ...summary, recordedAt: new Date(NOW).toISOString() } });
       expect(result).not.toHaveProperty('keepRunningOnce');
     });
 
