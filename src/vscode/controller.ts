@@ -68,7 +68,7 @@ import { selectOwners } from './ownerSelector';
 import { setShowOnlyDevspaces } from './devspacesOnly';
 import { FROM_PROGRESS_NOTIFICATION, HIDE_NOTIFICATIONS_COMMAND, runWithProgress, type BusyChange } from './progress';
 import { GoneRepositories } from './goneRepositories';
-import { GoneTexts, type RepositoryAnswer } from '../core/goneRepositories';
+import { GoneTexts, deletedRepositoriesOf, type RepositoryAnswer } from '../core/goneRepositories';
 import type { RemoteDockerCommands } from './remoteDockerCommands';
 import type { WslAfterInstall } from '../core/docker/wslAfterInstall';
 import type { WslSetupCommands } from './wslSetupCommands';
@@ -538,10 +538,15 @@ export class Controller implements vscode.Disposable {
       render: () => deps.sidebar.render(),
       loginOf: (devspace) => deps.sidebar.currentAccounts.find((account) => account.id === devspace.owner.id)?.login,
       remove: (devspace) => this.removeGoneDevspace(devspace),
-      deleteDevspace: (devspaceId) => this.delete({ kind: 'devspace', devspaceId }),
+      // The buttons of the notifications run as their own operation on the Docker host of the devspace (retryOn), as
+      // the commands of its row do, also when another host became the current one meanwhile.
+      deleteDevspace: async (devspaceId) => {
+        const devspace = await deps.registry.get(devspaceId);
+        if (devspace !== undefined) await this.retryOn(devspace, () => this.delete({ kind: 'devspace', devspaceId }))();
+      },
       openDevspace: async (devspaceId) => {
         const devspace = await deps.registry.get(devspaceId);
-        if (devspace !== undefined) await this.startTarget(this.devspaceTarget(devspace));
+        if (devspace !== undefined) await this.retryOn(devspace, () => this.startTarget(this.devspaceTarget(devspace)))();
       },
       showLog: () => this.logger.show(),
     });
@@ -1474,6 +1479,11 @@ export class Controller implements vscode.Disposable {
             }
             // Another window may have removed it while this one waited for the gate: then this window says nothing.
             if ((await this.deps.registry.get(devspace.id)) === undefined) return;
+            // The user may have turned the removal off while this one waited (the worker checks the entry again).
+            if (deletedRepositoriesOf(this.deps.settings()).mode !== 'remove') {
+              this.logger.info(`The devspace of ${repository} is not removed: the setting deletedRepositories is no longer remove.`);
+              return;
+            }
             await runWithProgress({
               title: GoneTexts.removing(repository),
               repository,

@@ -6825,11 +6825,12 @@ export class DevspaceService extends OperationBase {
         // container that runs now (the user started it since the window looked) keeps everything.
         // Also the containers of its Docker Compose project, which can lack the ID label (anyContainerRuns), and its dev
         // container by name; a list that fails counts as running.
-        // The entry as it is now, under the lock: Keep Devspace, an answer "found", or a new record of work (a use
-        // since the window looked) keeps everything too (automaticRemovalRefusal).
+        // The entry as it is now, under the lock: Keep Devspace, an answer "found", no announced day or one that has
+        // not come, or a new record of work (a use since the window looked) keeps everything too
+        // (automaticRemovalRefusal).
         if (options.onlyStopped === true) {
           const latest = await this.deps.registry.get(env.id);
-          const refusal = latest === undefined ? 'it is no longer in the list of the devspaces' : automaticRemovalRefusal(latest, ownership === 'own');
+          const refusal = latest === undefined ? 'it is no longer in the list of the devspaces' : automaticRemovalRefusal(latest, ownership === 'own', this.deps.clock.now());
           if (refusal !== undefined) throw new Error(`The devspace of ${env.repository} is not removed by itself: ${refusal}; nothing was removed.`);
           const dev = byName ? await docker.findContainer(env.id, env.containerName).catch(() => 'unknown' as const) : undefined;
           if (dev === 'unknown' || dev?.state === 'running' || (await this.anyContainerRuns(env))) {

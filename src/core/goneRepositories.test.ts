@@ -256,18 +256,31 @@ describe('applyRepositoryAnswers', () => {
 });
 
 describe('automaticRemovalRefusal', () => {
-  const gone = devspace({ repositoryGoneSince: '2026-12-16T08:00:00.000Z', gitSummary: summary() });
+  // Announced on 16 Dec with 7 days: due on 23 Dec 08:00.
+  const gone = devspace({
+    repositoryGoneSince: '2026-12-16T08:00:00.000Z',
+    repositoryRemovalFrom: '2026-12-16T08:00:00.000Z',
+    repositoryRemovalDays: 7,
+    gitSummary: summary(),
+  });
+  const DUE = Date.parse('2026-12-23T08:00:00.000Z');
 
-  it('allows the removal of a gone devspace without work, and of one whose files are missing', () => {
-    expect(automaticRemovalRefusal(gone, true)).toBeUndefined();
-    expect(automaticRemovalRefusal({ ...gone, gitSummary: summary({ uncommittedFiles: 1 }) }, false)).toBeUndefined();
+  it('allows the removal of a gone devspace without work on its day, and of one whose files are missing', () => {
+    expect(automaticRemovalRefusal(gone, true, DUE)).toBeUndefined();
+    expect(automaticRemovalRefusal({ ...gone, gitSummary: summary({ uncommittedFiles: 1 }) }, false, DUE + DAY)).toBeUndefined();
   });
 
   it('refuses after Keep Devspace, an answer "found", and with work or an unknown Git state', () => {
-    expect(automaticRemovalRefusal({ ...gone, keepWhenRepositoryGone: true }, true)).toBe('Keep Devspace was chosen for it');
-    expect(automaticRemovalRefusal(devspace({ gitSummary: summary() }), true)).toBe('GitHub lists its repository again');
-    expect(automaticRemovalRefusal({ ...gone, gitSummary: summary({ stashes: 1 }) }, true)).toContain('work that is not on GitHub');
-    expect(automaticRemovalRefusal({ ...gone, lastSeenInUseAt: '2026-12-11T08:00:00.000Z' }, true)).toContain('is not known');
+    expect(automaticRemovalRefusal({ ...gone, keepWhenRepositoryGone: true }, true, DUE)).toBe('Keep Devspace was chosen for it');
+    expect(automaticRemovalRefusal({ ...gone, repositoryGoneSince: undefined }, true, DUE)).toBe('GitHub lists its repository again');
+    expect(automaticRemovalRefusal({ ...gone, gitSummary: summary({ stashes: 1 }) }, true, DUE)).toContain('work that is not on GitHub');
+    expect(automaticRemovalRefusal({ ...gone, lastSeenInUseAt: '2026-12-11T08:00:00.000Z' }, true, DUE)).toContain('is not known');
+  });
+
+  it('refuses without an announced day, and before it', () => {
+    expect(automaticRemovalRefusal({ ...gone, repositoryRemovalFrom: undefined }, true, DUE)).toBe('no day of its removal is announced');
+    expect(automaticRemovalRefusal({ ...gone, repositoryRemovalDays: undefined }, true, DUE)).toBe('no day of its removal is announced');
+    expect(automaticRemovalRefusal(gone, true, DUE - 1)).toBe('the announced day of its removal has not come');
   });
 });
 

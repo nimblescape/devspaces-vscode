@@ -192,7 +192,10 @@ describe('deleteInWorker', () => {
 describe('Delete with onlyStopped', () => {
   // A devspace whose repository is gone, with a clean Git state recorded at its last use.
   const GONE: Partial<Devspace> = {
-    repositoryGoneSince: '2026-12-01T08:00:00.000Z',
+    repositoryGoneSince: '2026-09-01T08:00:00.000Z',
+    // Announced on 1 Sep with 7 days: its day passed before the time of the harness.
+    repositoryRemovalFrom: '2026-09-01T08:00:00.000Z',
+    repositoryRemovalDays: 7,
     gitSummary: { branch: 'main', uncommittedFiles: 0, unpushedCommits: 0, stashes: 0, recordedAt: '2026-09-20T10:00:00.000Z' },
   };
 
@@ -248,6 +251,8 @@ describe('Delete with onlyStopped', () => {
       ['found', { ...GONE, repositoryGoneSince: undefined }],
       ['work', { ...GONE, gitSummary: { ...GONE.gitSummary!, unpushedCommits: 1 } }],
       ['unknown', { ...GONE, lastSeenInUseAt: '2026-09-21T10:00:00.000Z' }],
+      ['noDay', { ...GONE, repositoryRemovalFrom: undefined }],
+      ['notYet', { ...GONE, repositoryRemovalDays: 90 }],
     ] as const) {
       const h = createHarness();
       const env = await seedDevspace(h, { container: 'stopped', extra });

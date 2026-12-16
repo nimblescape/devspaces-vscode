@@ -35,6 +35,7 @@ import { PENDING_MAX_AGE_MS } from '../core/busy';
 import { availableDevspaces } from '../core/ownership';
 import { LIMA_HOST, WSL_HOST, dockerTargetOf, remoteDockerTarget, type DockerTarget } from '../core/docker/dockerHost';
 import { DockerTargets, NO_DOCKER_HOST_TARGET, operationDockerTarget, runWithDockerTarget } from '../core/docker/dockerTargets';
+import { GoneActions } from '../core/goneRepositories';
 import { silentLogger } from '../core/ports';
 import type { AccountListing, Devspace, DevspaceSource, DiscoveryData, ExtensionSettings, GitHubAccount, GitSummary, RepositoryInfo, VmForFlowResult, WindowStatus } from '../core/types';
 import { GITHUB_ENTERPRISE_CONTEXT_KEY, SIGNED_IN_CONTEXT_KEY } from './auth';
@@ -462,6 +463,7 @@ function createHarness(
     availableDevspaces: vi.fn(async () => availableDevspaces(await registry.list(), await auth.accounts())),
     accountListings: vi.fn((): AccountListing[] => []),
     accountList: vi.fn((_accountId: string): DiscoveryData | undefined => undefined),
+    currentAccounts: [],
     model: () => [],
     trustedOwner: vi.fn(async () => true),
     refreshDiscovery: vi.fn(async () => undefined),
@@ -1774,6 +1776,36 @@ describe('Devspaces whose repository is gone', () => {
     expect(h.service.deleteInWorker).not.toHaveBeenCalled();
     // No message: the automatic removal only logs.
     expect(fakeVscode.window.showErrorMessage).not.toHaveBeenCalled();
+  });
+
+  it('removes nothing when the setting no longer says remove', async () => {
+    await h.registry.add(devspace({ repositoryGoneSince: iso(NOW) }));
+    h.settings.deletedRepositories = 'ask';
+    expect(await h.controller.removeGoneDevspace((await h.registry.get(ENV_ID))!)).toBe(false);
+    expect(h.service.deleteInWorker).not.toHaveBeenCalled();
+    expect(h.logger.info).toHaveBeenCalledWith('The devspace of acme/api is not removed: the setting deletedRepositories is no longer remove.');
+  });
+
+  // Mutation: a button that runs in the scope of the check (here on build-box) takes the host that Devspaces uses then.
+  it('Delete Now… of the notification runs on the Docker host of the devspace', async () => {
+    const target = remoteDockerTarget('build-box');
+    recreateHarness({
+      dockerTargets: {
+        resolve: async () => target,
+        current: async () => operationDockerTarget() ?? target,
+        withOperation: <T,>(fn: () => Promise<T>) => (operationDockerTarget() ? fn() : runWithDockerTarget(target, fn)),
+        ofHost: async (host: string) => (host === '' ? dockerTargetOf('unix:///var/run/docker.sock', 'default') : remoteDockerTarget(host)),
+      } as unknown as ControllerDeps['dockerTargets'],
+    });
+    await h.registry.add(devspace({ gitSummary: { branch: 'main', uncommittedFiles: 0, unpushedCommits: 0, stashes: 0, recordedAt: iso(NOW) } }));
+    const hosts: Array<string | undefined> = [];
+    h.service.deleteInWorker.mockImplementation(async () => void hosts.push(operationDockerTarget()?.host));
+    h.service.safetyCheck.mockResolvedValue(undefined);
+    fakeVscode.window.showInformationMessage.mockResolvedValueOnce(GoneActions.deleteNow);
+    fakeVscode.window.showWarningMessage.mockResolvedValueOnce(Actions.delete);
+    await runWithDockerTarget(target, async () => h.controller.onRepositoriesChecked(new Map([[ENV_ID, { kind: 'gone' }]])));
+    await settle(() => hosts.length === 1, 'Delete Now…');
+    expect(hosts).toEqual(['']);
   });
 
   it('removes nothing of a devspace on another Docker host, and logs a refusal of the worker without a message', async () => {
