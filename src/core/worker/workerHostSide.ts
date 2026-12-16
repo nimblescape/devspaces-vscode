@@ -217,8 +217,17 @@ export function workerHostSide(ask: AskHost, secretOf: SecretOf): HostSide {
       openFinished: async (devspaceId, finish) => parseEntryAnswer(await call('record', 'openFinished', devspaceId, finish), devspaceId),
       // The entry of a first open (its ID, repository and configuration only), its removal, the configuration and the
       // build records.
-      createDevspace: async (id, repository, configPath, _scope, defaultImage) =>
-        parseCreatedAnswer(await call('record', 'createDevspace', { id, repository, configPath, ...(defaultImage !== undefined ? { defaultImage } : {}) }), repository),
+      createDevspace: async (id, repository, configPath, _scope, defaultImage, repositoryId) =>
+        parseCreatedAnswer(
+          await call('record', 'createDevspace', {
+            id,
+            repository,
+            configPath,
+            ...(defaultImage !== undefined ? { defaultImage } : {}),
+            ...(repositoryId !== undefined ? { repositoryId } : {}),
+          }),
+          repository,
+        ),
       dropCreated: async (devspaceId) => void (await call('record', 'dropCreated', devspaceId)),
       configuration: async (devspaceId, change) => parseEntryAnswer(await call('record', 'configuration', devspaceId, change), devspaceId),
       build: async (devspaceId, change) => parseEntryAnswer(await call('record', 'build', devspaceId, ...buildArguments(change)), devspaceId),

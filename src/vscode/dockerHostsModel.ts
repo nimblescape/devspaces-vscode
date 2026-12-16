@@ -75,6 +75,8 @@ export interface DevspaceRow {
   objects: HostObject[];
   /** The object whose report a click and Show Report open (reportObject). */
   report?: HostObject;
+  /** Its repository is gone (R-DS-012), from the registry of this computer. */
+  gone?: HostDevspaceGone;
 }
 
 /**
@@ -99,6 +101,17 @@ export interface HostDevspace {
   repository: string;
   /** The word of its source (sourceLabel): `default`, `config`, or the folder of an alternative configuration. */
   source: string;
+  /** Its repository is gone (R-DS-012): as its row of the repository view shows it (RepositoryRow.gone, goneFlag). */
+  gone?: HostDevspaceGone;
+}
+
+/** The texts and the flag of the menus of a devspace whose repository is gone (R-DS-012). */
+export interface HostDevspaceGone {
+  /** The part of the description after `not on GitHub`, for example `removal on 23 Dec`. */
+  short?: string;
+  tooltip: readonly string[];
+  /** `goneRemovable` (Keep Devspace) or `goneKept` (Allow Automatic Removal). */
+  flag?: string;
 }
 
 /** What a row looks like (dockerHostsView.ts makes a TreeItem of it). */
@@ -545,6 +558,13 @@ export function devspaceRowLook(row: DevspaceRow, checks?: HostAccessChecks): Ro
     if (bytes > 0 || complete) parts.push(formatSize(bytes));
     tooltip.push(DockerHostsTexts.devspaceParts(row.objects));
   }
+  // Its repository is gone (R-DS-012): as its row in the repository view, with Keep Devspace or Allow Automatic Removal.
+  if (row.gone !== undefined) {
+    parts.push(StateTexts.notOnGitHub);
+    if (row.gone.short !== undefined) parts.push(row.gone.short);
+    tooltip.push(...row.gone.tooltip);
+    if (row.gone.flag !== undefined) flags.push(row.gone.flag);
+  }
   if (checks === 'off') {
     parts.push(StateTexts.hostAccessUnrestricted);
     tooltip.push(Messages.hostAccessUnrestrictedTooltip);
@@ -598,19 +618,28 @@ export function objectRows(host: string, objects: readonly HostObject[]): Object
  */
 export function devspaceRows(host: string, inventory: Pick<HostInventory, 'containers' | 'images' | 'volumes' | 'networks'>, known: readonly HostDevspace[]): DevspaceRow[] {
   const objects = [...inventory.containers, ...inventory.volumes, ...inventory.images, ...inventory.networks].filter((object) => object.purpose === 'devspace' && object.devspaceId !== undefined);
-  const devspaces = new Map<string, { repository: string; source?: string }>();
-  for (const devspace of known) devspaces.set(devspace.id, { repository: devspace.repository, source: devspace.source });
+  const devspaces = new Map<string, { repository: string; source?: string; gone?: HostDevspaceGone }>();
+  for (const devspace of known) devspaces.set(devspace.id, { repository: devspace.repository, source: devspace.source, ...(devspace.gone !== undefined ? { gone: devspace.gone } : {}) });
   for (const object of objects) {
     const id = object.devspaceId as string;
     if (!devspaces.has(id)) devspaces.set(id, { repository: object.repository ?? id });
   }
   const perRepository = new Map<string, number>();
   for (const { repository } of devspaces.values()) perRepository.set(repository.toLowerCase(), (perRepository.get(repository.toLowerCase()) ?? 0) + 1);
-  const rows = [...devspaces].map(([devspaceId, { repository, source }]): DevspaceRow => {
+  const rows = [...devspaces].map(([devspaceId, { repository, source, gone }]): DevspaceRow => {
     const own = objects.filter((object) => object.devspaceId === devspaceId);
     const report = reportObject(own);
     const several = (perRepository.get(repository.toLowerCase()) ?? 0) > 1;
-    return { hostsNode: 'devspace', host, devspaceId, repository, ...(several && source !== undefined ? { source } : {}), objects: own, ...(report !== undefined ? { report } : {}) };
+    return {
+      hostsNode: 'devspace',
+      host,
+      devspaceId,
+      repository,
+      ...(several && source !== undefined ? { source } : {}),
+      objects: own,
+      ...(report !== undefined ? { report } : {}),
+      ...(gone !== undefined ? { gone } : {}),
+    };
   });
   const name = (row: DevspaceRow): string => `${row.repository.toLowerCase()} ${row.source ?? ''}`;
   return rows.sort((a, b) => name(a).localeCompare(name(b)));

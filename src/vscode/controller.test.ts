@@ -35,6 +35,7 @@ import { PENDING_MAX_AGE_MS } from '../core/busy';
 import { availableDevspaces } from '../core/ownership';
 import { LIMA_HOST, WSL_HOST, dockerTargetOf, remoteDockerTarget, type DockerTarget } from '../core/docker/dockerHost';
 import { DockerTargets, NO_DOCKER_HOST_TARGET, operationDockerTarget, runWithDockerTarget } from '../core/docker/dockerTargets';
+import { GoneActions, recordedWork } from '../core/goneRepositories';
 import { silentLogger } from '../core/ports';
 import type { AccountListing, Devspace, DevspaceSource, DiscoveryData, ExtensionSettings, GitHubAccount, GitSummary, RepositoryInfo, VmForFlowResult, WindowStatus } from '../core/types';
 import { GITHUB_ENTERPRISE_CONTEXT_KEY, SIGNED_IN_CONTEXT_KEY } from './auth';
@@ -212,6 +213,8 @@ interface Harness {
     windowStateInWorker: ReturnType<typeof vi.fn<(devspace: Devspace, containerName: string, options?: { branch?: boolean; signal?: AbortSignal }) => Promise<WindowStateValue | undefined>>>;
     // The restore runs in the worker (reconcileInWorker).
     reconcileInWorker: ReturnType<typeof vi.fn<(options: { passive: boolean; mayStart?: boolean }) => Promise<number>>>;
+    /** The read of the states (DevspaceOperations.refreshStates), here only whether the engine answered. */
+    refreshStates: ReturnType<typeof vi.fn<(branchIds: ReadonlySet<string>) => Promise<{ runtime: Map<string, unknown> | undefined; branches: Map<string, string>; notRead?: true }>>>;
     /** The token removal, sent by the operations of the window over `flow`. */
     removeTokenInWorker: ReturnType<typeof vi.fn<(devspaceId: string, containerName: string) => Promise<TokenRemoveValue>>>;
     // The three reads of this fake service are its own fixtures (the tests of the dialogs of Delete give each list),
@@ -378,6 +381,8 @@ function createHarness(
       }
     }),
     reconcileInWorker: vi.fn(async (_options: { passive: boolean; mayStart?: boolean }) => 0),
+    // The read of the states (DevspaceOperations.refreshStates): by default, the engine answers.
+    refreshStates: vi.fn(async (_branchIds: ReadonlySet<string>): Promise<{ runtime: Map<string, unknown> | undefined; branches: Map<string, string>; notRead?: true }> => ({ runtime: new Map(), branches: new Map() })),
     // By default, Delete could remove every recorded volume (their labels make them the devspace's own).
     removableAdditionalVolumes: vi.fn(async (id: string) => (await registry.get(id))?.additionalVolumes ?? []),
     // No volumes of a Docker Compose project, unless a test gives them.
@@ -462,6 +467,7 @@ function createHarness(
     availableDevspaces: vi.fn(async () => availableDevspaces(await registry.list(), await auth.accounts())),
     accountListings: vi.fn((): AccountListing[] => []),
     accountList: vi.fn((_accountId: string): DiscoveryData | undefined => undefined),
+    currentAccounts: [],
     model: () => [],
     trustedOwner: vi.fn(async () => true),
     refreshDiscovery: vi.fn(async () => undefined),
@@ -714,11 +720,12 @@ describe('Controller commands', () => {
     };
     const declared = manifest.contributes.commands.map((command) => command.command).sort();
     expect([...h.commands.keys()].sort()).toEqual(declared);
-    // 57 commands, among them hidden ones: Show Docker Setup (the action Set Up Docker… of an error: it looks for the
+    // 59 commands, among them hidden ones: Show Docker Setup (the action Set Up Docker… of an error: it looks for the
     // CLI, then shows the view), the command of a repository row (a double-click runs Start), Enter on a row (Enter
     // runs Start), the choice of the Docker host (the command of the first row of the view), the button "Remove and
     // Set Up Again" of the error about a damaged disk of the WSL distribution of Devspaces, and the commands of the rows
-    // of the view "Docker Hosts". The last one that was added is Show Files of a volume or image row of the view "Docker
+    // of the view "Docker Hosts". The last ones that were added are Keep Devspace and Allow Automatic Removal of a
+    // devspace whose repository GitHub does not list (R-DS-012), before them Show Files of a volume or image row of the view "Docker
     // Hosts" (R-ENG-008, R-ENG-010), before it Show Log of a container row of the view "Docker Hosts" (R-ENG-008), before it Remove Devspaces from This Computer… of the "…" menu of the repository view (R-GEN-009),
     // before it Open Console of a host row and the gear Docker Hosts Settings… of the
     // view "Docker Hosts" (R-ENG-008), before them Show Report of an object row of the view "Docker
@@ -726,7 +733,7 @@ describe('Controller commands', () => {
     // before them the view itself and the management of the VM of Devspaces in it (R-VM-010). The last one that was removed is "Use as Docker Host" of a host row of the view "Docker Hosts": the
     // Docker host of Devspaces is chosen only in the first row of the repository view (R-ENG-008); before it the
     // installation and the start of Docker Desktop or Docker Engine, and "Use the Local Docker" (R-ENG-001).
-    expect(declared).toHaveLength(57);
+    expect(declared).toHaveLength(59);
     expect(manifest.contributes.commands.map((command) => command.title)).not.toContain('Use the Local Docker');
     expect(manifest.contributes.commands.map((command) => command.title)).not.toContain('Use as Docker Host');
     expect(declared).toEqual(
@@ -1722,6 +1729,113 @@ describe('Keep Running When Closed and Stop When Closed', () => {
   });
 });
 
+// R-DS-012: Keep Devspace, Allow Automatic Removal, and the removal of a devspace whose repository is gone.
+describe('Devspaces whose repository is gone', () => {
+  it('Keep Devspace and Allow Automatic Removal write the choice into the registry and render the sidebar', async () => {
+    await h.registry.add(devspace({ repositoryGoneSince: iso(NOW) }));
+    await run('keepDevspace', row('acme/api', devspace()));
+    expect((await h.registry.get(ENV_ID))?.keepWhenRepositoryGone).toBe(true);
+    expect(h.sidebar.render).toHaveBeenCalled();
+    await run('allowAutomaticRemoval', row('acme/api', devspace()));
+    expect(await h.registry.get(ENV_ID)).not.toHaveProperty('keepWhenRepositoryGone');
+    expect(h.service.deleteInWorker).not.toHaveBeenCalled();
+  });
+
+  it('removes a devspace with the code of Delete: its additional volumes, only while it is stopped', async () => {
+    await h.registry.add(devspace({ repositoryGoneSince: iso(NOW), additionalVolumes: ['api-db', 'api-cache'] }));
+    let asks: boolean | undefined;
+    h.service.deleteInWorker.mockImplementation(async (id: string) => {
+      asks = sshPromptsAllowed();
+      await h.registry.remove(id);
+    });
+    expect(await h.controller.removeGoneDevspace((await h.registry.get(ENV_ID))!)).toBe(true);
+    expect(h.service.deleteInWorker).toHaveBeenCalledWith(ENV_ID, expect.objectContaining({ additionalVolumesToRemove: ['api-db', 'api-cache'], onlyStopped: true }));
+    // No question: also no SSH question of a remote Docker host (a removal of the background), within its progress.
+    expect(fakeVscode.window.showWarningMessage).not.toHaveBeenCalled();
+    expect(asks).toBe(false);
+  });
+
+  it('removes nothing while another window is connected to it, and says nothing when it is gone already', async () => {
+    await h.registry.add(devspace({ repositoryGoneSince: iso(NOW) }));
+    const entry = (await h.registry.get(ENV_ID))!;
+    otherWindowConnected();
+    expect(await h.controller.removeGoneDevspace(entry)).toBe(false);
+    expect(h.service.deleteInWorker).not.toHaveBeenCalled();
+    h.coordinator.otherActiveWindows.mockResolvedValue([]);
+    await h.registry.remove(ENV_ID);
+    expect(await h.controller.removeGoneDevspace(entry)).toBe(false);
+    expect(h.service.deleteInWorker).not.toHaveBeenCalled();
+  });
+
+  it('removes nothing while another window opens it, or while the pending connection files cannot be read', async () => {
+    await h.registry.add(devspace({ repositoryGoneSince: iso(NOW) }));
+    const entry = (await h.registry.get(ENV_ID))!;
+    await h.sessionFiles.writePending(ENV_ID, OTHER_WINDOW_ID);
+    expect(await h.controller.removeGoneDevspace(entry)).toBe(false);
+    expect(h.service.deleteInWorker).not.toHaveBeenCalled();
+    expect(h.logger.info).toHaveBeenCalledWith('The devspace of acme/api is not removed now: a window uses it, opens it, or works on it.');
+    await h.sessionFiles.removePending(ENV_ID);
+    vi.spyOn(h.sessionFiles, 'readPendings').mockRejectedValueOnce(new Error('EACCES: permission denied'));
+    expect(await h.controller.removeGoneDevspace(entry)).toBe(false);
+    expect(h.service.deleteInWorker).not.toHaveBeenCalled();
+    // No message: the automatic removal only logs.
+    expect(fakeVscode.window.showErrorMessage).not.toHaveBeenCalled();
+  });
+
+  it('removes nothing when the engine no longer runs or cannot be read now, and starts nothing for it', async () => {
+    await h.registry.add(devspace({ repositoryGoneSince: iso(NOW) }));
+    for (const answer of [{ runtime: undefined, branches: new Map<string, string>() }, { runtime: new Map(), branches: new Map<string, string>(), notRead: true as const }]) {
+      h.service.refreshStates.mockResolvedValueOnce(answer);
+      expect(await h.controller.removeGoneDevspace((await h.registry.get(ENV_ID))!)).toBe(false);
+    }
+    expect(h.service.deleteInWorker).not.toHaveBeenCalled();
+    expect(h.logger.info).toHaveBeenCalledWith('The devspace of acme/api is not removed now: the Docker engine does not run, or its states could not be read. Devspaces does not start it for this.');
+  });
+
+  it('removes nothing when the setting no longer says remove', async () => {
+    await h.registry.add(devspace({ repositoryGoneSince: iso(NOW) }));
+    h.settings.deletedRepositories = 'ask';
+    expect(await h.controller.removeGoneDevspace((await h.registry.get(ENV_ID))!)).toBe(false);
+    expect(h.service.deleteInWorker).not.toHaveBeenCalled();
+    expect(h.logger.info).toHaveBeenCalledWith('The devspace of acme/api is not removed: the setting deletedRepositories is no longer remove.');
+  });
+
+  // Mutation: a button that runs in the scope of the check (here on build-box) takes the host that Devspaces uses then.
+  it('Delete Now… of the notification runs on the Docker host of the devspace', async () => {
+    const target = remoteDockerTarget('build-box');
+    recreateHarness({
+      dockerTargets: {
+        resolve: async () => target,
+        current: async () => operationDockerTarget() ?? target,
+        withOperation: <T,>(fn: () => Promise<T>) => (operationDockerTarget() ? fn() : runWithDockerTarget(target, fn)),
+        ofHost: async (host: string) => (host === '' ? dockerTargetOf('unix:///var/run/docker.sock', 'default') : remoteDockerTarget(host)),
+      } as unknown as ControllerDeps['dockerTargets'],
+    });
+    await h.registry.add(devspace({ gitSummary: { branch: 'main', uncommittedFiles: 0, unpushedCommits: 0, stashes: 0, recordedAt: iso(NOW) } }));
+    const hosts: Array<string | undefined> = [];
+    h.service.deleteInWorker.mockImplementation(async () => void hosts.push(operationDockerTarget()?.host));
+    h.service.safetyCheck.mockResolvedValue(undefined);
+    fakeVscode.window.showInformationMessage.mockResolvedValueOnce(GoneActions.deleteNow);
+    fakeVscode.window.showWarningMessage.mockResolvedValueOnce(Actions.delete);
+    await runWithDockerTarget(target, async () => h.controller.onRepositoriesChecked(new Map([[ENV_ID, { kind: 'gone' }]])));
+    await settle(() => hosts.length === 1, 'Delete Now…');
+    expect(hosts).toEqual(['']);
+  });
+
+  it('removes nothing of a devspace on another Docker host, and logs a refusal of the worker without a message', async () => {
+    await h.registry.add(devspace({ repositoryGoneSince: iso(NOW), dockerHost: 'ssh://elsewhere' }));
+    expect(await h.controller.removeGoneDevspace((await h.registry.get(ENV_ID))!)).toBe(false);
+    expect(h.service.deleteInWorker).not.toHaveBeenCalled();
+
+    await h.registry.remove(ENV_ID);
+    await h.registry.add(devspace({ repositoryGoneSince: iso(NOW) }));
+    h.service.deleteInWorker.mockRejectedValue(new Error('A container of the devspace of acme/api runs; nothing was removed.'));
+    expect(await h.controller.removeGoneDevspace((await h.registry.get(ENV_ID))!)).toBe(false);
+    expect(await h.registry.get(ENV_ID)).toBeDefined();
+    expect(fakeVscode.window.showErrorMessage).not.toHaveBeenCalled();
+  });
+});
+
 describe('Delete', () => {
   // Delete runs no Git: it may name uncommitted changes, but they do not hinder the deletion. The dialog names the
   // numbers of the recorded (possibly refreshed) state and always lets the user delete.
@@ -1737,6 +1851,42 @@ describe('Delete', () => {
       Actions.deleteAnyway,
     ]);
     expect(h.service.deleteInWorker).toHaveBeenCalledWith(ENV_ID, expect.anything());
+  });
+
+  // R-DS-012: a Git state that the check recorded in the running container is not the state after the last use.
+  it('a check that recorded the Git state and deleted nothing marks the devspace as used after the record', async () => {
+    await h.registry.add(devspace({ lastSeenInUseAt: iso(NOW - 60_000) }));
+    const recordedAt = iso(NOW);
+    h.service.deleteCheckInWorker.mockImplementationOnce(async (id: string) => {
+      await h.registry.updateDevspace(id, (entry) => {
+        entry.gitSummary = { branch: 'main', uncommittedFiles: 0, unpushedCommits: 0, stashes: 0, recordedAt };
+      });
+      return { decision: 'cancel' };
+    });
+    await run('delete', row('acme/api', devspace()));
+    const after = (await h.registry.get(ENV_ID))!;
+    expect(Date.parse(after.lastSeenInUseAt!)).toBeGreaterThan(Date.parse(recordedAt));
+    expect(recordedWork(after)).toBe('unknown');
+    // Without a new record, the last use stays.
+    const seen = after.lastSeenInUseAt;
+    h.clock.now = () => NOW + 60_000;
+    h.service.deleteCheckInWorker.mockResolvedValueOnce({ decision: 'cancel' });
+    await run('delete', row('acme/api', devspace()));
+    expect((await h.registry.get(ENV_ID))?.lastSeenInUseAt).toBe(seen);
+
+    // Also when the user confirmed, but the removal failed and the devspace stays.
+    const later = iso(NOW + 120_000);
+    h.clock.now = () => NOW + 120_000;
+    h.service.deleteCheckInWorker.mockImplementationOnce(async (id: string) => {
+      await h.registry.updateDevspace(id, (entry) => {
+        entry.gitSummary = { branch: 'main', uncommittedFiles: 0, unpushedCommits: 0, stashes: 0, recordedAt: later };
+      });
+      return { decision: 'delete', additionalVolumesToRemove: [] };
+    });
+    h.service.deleteInWorker.mockRejectedValueOnce(new Error('Cannot connect to the Docker daemon'));
+    await run('delete', row('acme/api', devspace()));
+    const failed = (await h.registry.get(ENV_ID))!;
+    expect(Date.parse(failed.lastSeenInUseAt!)).toBeGreaterThan(Date.parse(later));
   });
 
   it('with nothing recorded, the plain confirmation follows and Delete deletes', async () => {
@@ -6860,6 +7010,8 @@ describe('Start in a new window', () => {
       '1_actions@6 devspaces.keepRunning',
       '1_actions@6 devspaces.stopWhenClosed',
       '1_actions@7 devspaces.closeAndKeepRunning',
+      '1_actions@8 devspaces.keepDevspace',
+      '1_actions@8 devspaces.allowAutomaticRemoval',
     ]);
     // The buttons of a row are Start, Stop and the ⋯ submenu. Delete and Rebuild are management actions of the view
     // "Docker Hosts" (R-ENG-008): neither is in a menu of the repository view; the Command Palette keeps them.

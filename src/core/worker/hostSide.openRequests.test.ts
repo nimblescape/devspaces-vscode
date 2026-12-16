@@ -178,8 +178,9 @@ describe('the registry writes of the open as requests', () => {
       await expect(ask('openFinished', ID, FINISH, 'more')).rejects.toMatchObject({ code: 'invalid' });
       const gitSummary = { branch: 'main', uncommittedFiles: 1, unpushedCommits: 2, stashes: 0, recordedAt: '2026-10-04T11:59:00.000Z' };
       const accepted = { remoteWorkspaceFolder: `/${'a'.repeat(4095)}`, remoteUser: 'u'.repeat(64), lifecycleMarkRead: CONTAINER, lifecycleRanFor: 'b'.repeat(12), gitSummary: { ...gitSummary, extra: 1 } };
-      // The Git state is rebuilt from its five fields (as `record recordGitSummary`).
-      expect(await setup().ask('openFinished', ID, accepted)).toMatchObject({ remoteWorkspaceFolder: accepted.remoteWorkspaceFolder, remoteUser: accepted.remoteUser, gitSummary });
+      // The Git state is rebuilt from its five fields (as `record recordGitSummary`), its time from the clock of the
+      // extension (the last use, R-DS-012), not from the open.
+      expect(await setup().ask('openFinished', ID, accepted)).toMatchObject({ remoteWorkspaceFolder: accepted.remoteWorkspaceFolder, remoteUser: accepted.remoteUser, gitSummary: { ...gitSummary, recordedAt: new Date(NOW).toISOString() } });
       expect((await setup().ask('openFinished', ID, accepted)) as Devspace).not.toHaveProperty('gitSummary.extra');
     });
 

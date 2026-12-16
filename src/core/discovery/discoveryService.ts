@@ -8,7 +8,7 @@
 import { allOrAbort, RequestLimiter, type RequestKind } from '../concurrency';
 import { readJson, writeJsonAtomic } from '../storage/atomicJson';
 import type { GitHubViewer } from '../helper/containerGit';
-import { splitRepository } from '../names';
+import { isRepositoryNodeId, splitRepository } from '../names';
 import { abortError, isAbortError, isoTime, silentLogger, systemClock, type Clock, type Logger } from '../ports';
 import type {
   DiscoveryData,
@@ -178,14 +178,37 @@ export const VIEWER_QUERY = `query Viewer {
   }
 }`;
 
-/** One repository by owner and name. GitHub follows renames of repositories. */
+/**
+ * One repository by owner and name. GitHub follows renames of repositories. `owner`: the account of that login, so
+ * that an answer NOT_FOUND counts as gone only while the owner still exists under that login (lookUpRepository).
+ */
 export const REPOSITORY_QUERY = `query Repository($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
     ...RepositoryFields
   }
+  owner: repositoryOwner(login: $owner) {
+    login
+  }
 }
 ${REPOSITORY_FIELDS_FRAGMENT}
 ${CONFIGURATION_FOLDER_FRAGMENT}`;
+
+/**
+ * Repositories by their node IDs (R-DS-012), at most REPOSITORIES_BY_ID_LIMIT: GitHub keeps the ID of a repository when
+ * it is renamed or transferred, and answers NOT_FOUND for the ID of a deleted repository and of one that the account
+ * cannot see any more. Without the configuration lookups, which make a request slow: the answer only says whether the
+ * repository is there, under which name and ID.
+ */
+export const REPOSITORIES_BY_ID_QUERY = `query RepositoriesById($ids: [ID!]!) {
+  nodes(ids: $ids) {
+    __typename
+    ...RepositoryListFields
+  }
+}
+${REPOSITORY_LIST_FIELDS_FRAGMENT}`;
+
+/** The most IDs of one query REPOSITORIES_BY_ID_QUERY (GitHub allows at most 100 in `nodes`). */
+export const REPOSITORIES_BY_ID_LIMIT = 50;
 
 /** Configuration files on one branch. The expressions are variables, so a branch name is never part of the query text. */
 export const BRANCH_CONFIGURATIONS_QUERY = `query BranchConfigurations($owner: String!, $name: String!, $rootFile: String!, $folder: String!) {
@@ -359,6 +382,11 @@ interface OrganizationsData {
 
 interface RepositoryData {
   repository?: RepositoryNode | null;
+  owner?: { login?: unknown } | null;
+}
+
+interface NodesData {
+  nodes?: Array<(RepositoryNode & { __typename?: string }) | null> | null;
 }
 
 interface BranchConfigurationsData {
@@ -653,17 +681,77 @@ export class DiscoveryService {
    * Throws when the query failed (for example a rate limit or a timeout), because the answer is then unknown.
    */
   async getRepository(repository: string, token: string, signal?: AbortSignal): Promise<RepositoryInfo | undefined> {
+    const answer = await this.lookUpRepository(repository, token, signal);
+    return typeof answer === 'string' ? undefined : answer;
+  }
+
+  /**
+   * getRepository with the reason of a missing answer: `notFound` when every error of GitHub is NOT_FOUND (the
+   * repository was deleted, or the account cannot see it; R-DS-012 counts only this answer as gone), `noAccess` when
+   * GitHub refused the access (SAML, the access restrictions of OAuth Apps, FORBIDDEN) or answered without an error.
+   * Throws when the query failed.
+   */
+  async lookUpRepository(repository: string, token: string, signal?: AbortSignal): Promise<RepositoryInfo | 'notFound' | 'noAccess'> {
+    // `repository(owner:, name:)` follows renames by default (its argument followRenames): a repository that was
+    // renamed or moved to another owner, also before the devspace recorded its ID, answers under its current name, so
+    // only a repository that is gone for the account (deleted, or no access) answers NOT_FOUND (R-DS-012).
     const { owner, name } = splitRepository(repository);
     const result = await this.api.graphql<RepositoryData>(REPOSITORY_QUERY, { owner, name }, token, signal);
     if (result.errors) this.logger.info(`Repository ${repository}: ${describeGraphQLErrors(result.errors)}`);
     const node = result.data?.repository;
-    if (isRecord(node)) return toRepositoryInfo(node);
+    // A node that is no valid repository counts as missing, as before; never as gone.
+    if (isRecord(node)) return toRepositoryInfo(node) ?? 'noAccess';
+    const errors = result.errors ?? [];
     const notFoundOrNoAccess =
-      result.data !== undefined &&
-      node === null &&
-      (result.errors ?? []).every((error) => error.type === 'NOT_FOUND' || classifyGraphQLError(error) !== undefined);
-    if (notFoundOrNoAccess) return undefined;
+      result.data !== undefined && node === null && errors.every((error) => error.type === 'NOT_FOUND' || classifyGraphQLError(error) !== undefined);
+    // Gone only while the owner account exists under that login: GitHub may not follow a renamed user or organization,
+    // whose repositories then answer NOT_FOUND under the old login (a devspace of an earlier version has only that
+    // name, no ID); an owner that is not found keeps the answer unknown.
+    const ownerExists = isRecord(result.data?.owner);
+    if (notFoundOrNoAccess) return errors.length > 0 && errors.every(isNotFoundOnly) && ownerExists ? 'notFound' : 'noAccess';
     throw new Error(`GitHub did not answer the query for the repository ${repository}: ${describeGraphQLErrors(result.errors)}`);
+  }
+
+  /**
+   * The repositories of the node IDs `ids` as the account of `token` sees them (R-DS-012), in queries of at most
+   * REPOSITORIES_BY_ID_LIMIT IDs, one after another. The answer has an entry for each ID that GitHub answered: the
+   * repository (with its current name and ID), or `null` when GitHub answered NOT_FOUND for it (deleted, or not visible
+   * to the account). An ID without an entry is unknown: another error of its node (for example an organization that
+   * refuses the access), or a node that is no repository. Throws when a query failed as a whole (no network, a rate
+   * limit, a rejected token), because the answers are then unknown; the answers of the earlier queries are lost with it.
+   */
+  async getRepositoriesById(ids: readonly string[], token: string, signal?: AbortSignal): Promise<Map<string, { id: string; nameWithOwner: string } | null>> {
+    const result = new Map<string, { id: string; nameWithOwner: string } | null>();
+    const wanted = [...new Set(ids.filter((id) => isRepositoryNodeId(id)))];
+    for (let start = 0; start < wanted.length; start += REPOSITORIES_BY_ID_LIMIT) {
+      const batch = wanted.slice(start, start + REPOSITORIES_BY_ID_LIMIT);
+      const answer = await this.api.graphql<NodesData>(REPOSITORIES_BY_ID_QUERY, { ids: batch }, token, signal);
+      const nodes = answer.data?.nodes;
+      if (!Array.isArray(nodes) || nodes.length !== batch.length) {
+        throw new Error(`GitHub did not answer the query for ${batch.length} repositories by their IDs: ${describeGraphQLErrors(answer.errors)}`);
+      }
+      if (answer.errors) this.logger.info(`Repositories by their IDs: ${describeGraphQLErrors(answer.errors)}`);
+      batch.forEach((id, index) => {
+        const node = nodes[index];
+        if (isRecord(node)) {
+          // Only a repository; a node of another type is unknown.
+          if (node.__typename !== 'Repository') return;
+          const info = toRepositoryInfo(node);
+          if (info === undefined) return;
+          result.set(id, { id: info.id ?? id, nameWithOwner: info.nameWithOwner });
+          return;
+        }
+        // NOT_FOUND only when every error of the node says so; an error of the access (SAML, OAuth App access
+        // restrictions, FORBIDDEN) or of another kind keeps it unknown.
+        // The errors of the node: by their path (`nodes`, its index), or, without a path, by its ID in their message
+        // ("Could not resolve to a node with the global id of '<id>'").
+        const errors = (answer.errors ?? []).filter((error) =>
+          Array.isArray(error.path) ? error.path[0] === 'nodes' && error.path[1] === index : typeof error.message === 'string' && error.message.includes(`'${id}'`),
+        );
+        if (node === null && errors.length > 0 && errors.every(isNotFoundOnly)) result.set(id, null);
+      });
+    }
+    return result;
   }
 
   /** Empty scan scope: all pages of `viewer.repositories`, one after another (GitHub has no parallel cursor). */
@@ -1103,6 +1191,11 @@ const OAUTH_RESTRICTION_PATTERN =
 const TIMEOUT_PATTERN = /timeout|timed out|in time|something went wrong/i;
 
 /** Kind of an error that hides the repositories of an organization. `undefined` for other errors. */
+/** An error NOT_FOUND that says nothing about a refused access (SAML, OAuth Apps, FORBIDDEN): R-DS-012 counts it as gone. */
+function isNotFoundOnly(error: GraphQLError): boolean {
+  return error.type === 'NOT_FOUND' && classifyGraphQLError(error) === undefined;
+}
+
 export function classifyGraphQLError(error: GraphQLError): OrganizationHintKind | undefined {
   if (/\bSAML\b/i.test(error.message) || error.extensions?.saml_failure === true) return 'saml';
   if (OAUTH_RESTRICTION_PATTERN.test(error.message)) return 'oauthRestricted';
@@ -1403,6 +1496,8 @@ function toRepositoryInfo(node: RepositoryNode): RepositoryInfo | undefined {
   const ownerLogin = isRecord(node.owner) ? node.owner.login : undefined;
   const defaultBranch = isRecord(node.defaultBranchRef) ? node.defaultBranchRef.name : undefined;
   return {
+    // The node ID, which stays the same after a rename or a transfer (R-DS-012); only a valid one.
+    ...(isRepositoryNodeId(node.id) ? { id: node.id } : {}),
     nameWithOwner,
     owner: typeof ownerLogin === 'string' && ownerLogin !== '' ? ownerLogin : nameWithOwner.slice(0, slash),
     name: typeof node.name === 'string' && node.name !== '' ? node.name : nameWithOwner.slice(slash + 1),
@@ -1445,7 +1540,8 @@ function isRepositoryInfo(value: unknown): value is RepositoryInfo {
     (value.pushedAt === null || typeof value.pushedAt === 'string') &&
     (value.defaultBranch === null || typeof value.defaultBranch === 'string') &&
     isStringArray(value.configPaths) &&
-    (value.permission === undefined || isRepositoryPermission(value.permission))
+    (value.permission === undefined || isRepositoryPermission(value.permission)) &&
+    (value.id === undefined || isRepositoryNodeId(value.id))
   );
 }
 

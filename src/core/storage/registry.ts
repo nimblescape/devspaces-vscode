@@ -25,7 +25,7 @@ import { DEFAULT_LOCK_STALE_MS, DEFAULT_LOCK_TIMEOUT_MS, LockLostError, withLock
 import { errorCode, isStorageId, parseJson, readTextFile, retryTransient, type StoragePaths } from './paths';
 import { isRecord } from '../valueChecks';
 import { parseImageReference } from '../remoteMonitor/protocol';
-import { isImageKey } from '../names';
+import { isImageKey, isRepositoryNodeId } from '../names';
 import { DEFAULT_CONFIG_PATH } from '../pipeline/recordRules';
 import { isSourceOf, sourceOf } from '../devspaceSource';
 
@@ -477,6 +477,13 @@ const OPTIONAL_FIELDS: ReadonlyArray<readonly [keyof Devspace, Check]> = [
   ['dockerHost', isNonEmptyString],
   // A container whose lifecycle commands did not run.
   ['lifecycleIncomplete', isNonEmptyString],
+  // The repository on GitHub and the removal of a devspace whose repository is gone (R-DS-012).
+  ['repositoryId', isRepositoryNodeId],
+  ['repositoryGoneSince', (value) => isString(value) && Number.isFinite(Date.parse(value))],
+  ['repositoryGoneCheckedAt', (value) => isString(value) && Number.isFinite(Date.parse(value))],
+  ['repositoryRemovalFrom', (value) => isString(value) && Number.isFinite(Date.parse(value))],
+  ['repositoryRemovalDays', (value) => typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 90],
+  ['keepWhenRepositoryGone', (value) => typeof value === 'boolean'],
 ];
 
 /** The start of the names of the devspaces of version 0.2.1 and older (since then RESOURCE_NAME_PREFIX). */

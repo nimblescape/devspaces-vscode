@@ -84,6 +84,15 @@ describe('the registry writes of an open: entries, clashes and build records', (
     expect(checkedCreateRequest({ ...CREATE, repository: `acme/${'a'.repeat(251)}` }).repository).toHaveLength(256);
   });
 
+  // R-DS-012: the node ID of the repository, when the open knows it.
+  it('the entry of a first open takes a valid node ID of the repository and refuses another', () => {
+    expect(checkedCreateRequest({ ...CREATE, repositoryId: 'R_kgDOabc' })).toEqual({ ...CREATE, repositoryId: 'R_kgDOabc' });
+    expect(checkedCreateRequest(CREATE)).not.toHaveProperty('repositoryId');
+    for (const repositoryId of ['', 'R kg', `R_${'a'.repeat(100)}`, 7, null]) {
+      expect(() => checkedCreateRequest({ ...CREATE, repositoryId }), String(repositoryId)).toThrow('repository ID');
+    }
+  });
+
   it('an ID or a container name that the registry has is a clash, even under other names', async () => {
     const other = { repository: 'acme/web', volumeName: 'devspaces-elsewhere', containerName: 'devspaces-elsewhere' };
     for (const existing of [entryOf(NEW, other), entryOf(OTHER, { ...other, containerName: resourceName(REPOSITORY, NEW, 'config') })]) {

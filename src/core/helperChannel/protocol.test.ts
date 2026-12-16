@@ -516,9 +516,14 @@ describe('delete: its parameters and its answer', () => {
       { ...PARAMS, devspaceId: '../x' },
       { ...PARAMS, dockerHost: 'a\nb' },
       { ...PARAMS, extra: true },
+      // Only `true` (R-DS-012).
+      { ...PARAMS, onlyStopped: false },
+      { ...PARAMS, onlyStopped: 'yes' },
     ]) {
       expect(parseDeleteParams(odd), JSON.stringify(odd).slice(0, 80)).toBeUndefined();
     }
+    // The automatic removal of a devspace whose repository is gone removes only a stopped devspace (R-DS-012).
+    expect(parseDeleteParams({ ...PARAMS, onlyStopped: true })).toEqual({ ...PARAMS, onlyStopped: true });
   });
 
   it('answers deleted, or a refusal of the pipeline', () => {

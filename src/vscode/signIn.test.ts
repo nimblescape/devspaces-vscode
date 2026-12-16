@@ -94,7 +94,13 @@ describe('Sign in with GitHub replaces a token that GitHub rejected', () => {
     const paths = new StoragePaths(root);
     paths.ensureDirectoriesSync();
     const registry = new DevspaceRegistry(paths);
-    const discovery = { loadStored: vi.fn(async () => undefined), refresh, getRepository: vi.fn(async () => undefined) };
+    const discovery = {
+      loadStored: vi.fn(async () => undefined),
+      refresh,
+      getRepository: vi.fn(async () => undefined),
+      lookUpRepository: vi.fn(async () => 'notFound'),
+      getRepositoriesById: vi.fn(async () => new Map()),
+    };
     sidebar = new Sidebar({
       logger,
       registry,

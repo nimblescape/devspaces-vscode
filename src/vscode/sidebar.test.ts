@@ -106,7 +106,13 @@ interface Harness {
   // The sidebar reads the states and the branches with one call (refreshStates).
   service: { refreshStates: ReturnType<typeof vi.fn> };
   docker: { isInstalled: ReturnType<typeof vi.fn>; isRunning: ReturnType<typeof vi.fn> };
-  discovery: { loadStored: ReturnType<typeof vi.fn>; refresh: ReturnType<typeof vi.fn>; getRepository: ReturnType<typeof vi.fn> };
+  discovery: {
+    loadStored: ReturnType<typeof vi.fn>;
+    refresh: ReturnType<typeof vi.fn>;
+    getRepository: ReturnType<typeof vi.fn>;
+    lookUpRepository: ReturnType<typeof vi.fn>;
+    getRepositoriesById: ReturnType<typeof vi.fn>;
+  };
   auth: {
     getToken: ReturnType<typeof vi.fn>;
     getSession: ReturnType<typeof vi.fn>;
@@ -153,7 +159,7 @@ function createHarness(): Harness {
   const coordinator = { devspaceId: null as string | null, otherActiveWindows: vi.fn(async (): Promise<WindowStatus[]> => []) };
   // One call for the states and the branches.
   const service = {
-    refreshStates: vi.fn(async (_branchIds: ReadonlySet<string>): Promise<{ runtime: Map<string, DevspaceRuntime> | undefined; branches: Map<string, string>; changes?: Map<string, GitChanges> }> => ({
+    refreshStates: vi.fn(async (_branchIds: ReadonlySet<string>): Promise<{ runtime: Map<string, DevspaceRuntime> | undefined; branches: Map<string, string>; changes?: Map<string, GitChanges>; notRead?: true }> => ({
       runtime: undefined,
       branches: new Map(),
     })),
@@ -163,7 +169,11 @@ function createHarness(): Harness {
   const discovery = {
     loadStored: vi.fn(async () => undefined),
     refresh: vi.fn(async () => data([info('acme/api')])),
-    getRepository: vi.fn(async () => undefined),
+    getRepository: vi.fn(async (_repository: string, _token: string): Promise<RepositoryInfo | undefined> => undefined),
+    // The lookup by name answers as getRepository; a missing repository is NOT_FOUND (R-DS-012).
+    lookUpRepository: vi.fn(async (repository: string, token: string): Promise<RepositoryInfo | 'notFound' | 'noAccess'> => (await discovery.getRepository(repository, token)) ?? 'notFound'),
+    // The lookups by node ID (R-DS-012): none answered by default.
+    getRepositoriesById: vi.fn(async (_ids: readonly string[], _token: string): Promise<Map<string, { id: string; nameWithOwner: string } | null>> => new Map()),
   };
   const auth = {
     getToken: vi.fn(async () => 'gho_token'),
@@ -353,6 +363,140 @@ describe('Sidebar', () => {
     expect(rows().map((row) => row.repository)).toEqual(['acme/api']);
   });
 
+  // R-DS-012: after each refresh of the list, the answers for the repositories of the devspaces.
+  it('checks the repositories of the devspaces after a refresh: by the list, by name, and by node ID', async () => {
+    const ID_LISTED = '55555555-5555-4555-8555-555555555555';
+    const ID_GONE = '66666666-6666-4666-8666-666666666666';
+    const ID_UNKNOWN = '77777777-7777-4777-8777-777777777777';
+    const SAML = '88888888-8888-4888-8888-888888888888';
+    await h.registry.add(devspace(API, 'acme/api'));
+    await h.registry.add(devspace(OLD, 'acme/old'));
+    await h.registry.add(devspace(GONE, 'acme/gone'));
+    await h.registry.add(devspace(FAILS, 'acme/fails'));
+    await h.registry.add(devspace(SAML, 'acme/saml'));
+    await h.registry.add(devspace(ID_LISTED, 'acme/renamed-before', { repositoryId: 'R_acme/api' }));
+    await h.registry.add(devspace(ID_GONE, 'acme/deleted', { repositoryId: 'R_deleted' }));
+    await h.registry.add(devspace(ID_UNKNOWN, 'acme/hidden', { repositoryId: 'R_hidden' }));
+    h.discovery.refresh.mockResolvedValue(data([{ ...info('acme/api'), id: 'R_acme/api' }]));
+    h.discovery.lookUpRepository.mockImplementation(async (repository: string) => {
+      if (repository === 'acme/old') return { ...info('acme/old'), id: 'R_old' };
+      if (repository === 'acme/fails') throw new Error('timeout');
+      if (repository === 'acme/saml') return 'noAccess';
+      return 'notFound';
+    });
+    h.discovery.getRepositoriesById.mockResolvedValue(new Map([['R_deleted', null]]));
+    const answers: Array<ReadonlyMap<string, unknown>> = [];
+    h.sidebar.onDidCheckRepositories((each) => answers.push(each));
+    await h.sidebar.initialize();
+    await h.sidebar.refreshDiscovery();
+
+    expect(h.discovery.getRepositoriesById).toHaveBeenCalledTimes(1);
+    expect(h.discovery.getRepositoriesById.mock.calls[0]).toEqual([['R_deleted', 'R_hidden'], 'gho_token']);
+    expect(answers).toHaveLength(1);
+    expect(Object.fromEntries(answers[0])).toEqual({
+      [API]: { kind: 'found', id: 'R_acme/api' },
+      [OLD]: { kind: 'found', id: 'R_old' },
+      [GONE]: { kind: 'gone' },
+      [FAILS]: { kind: 'unknown' },
+      // A refused access (SAML) is never gone.
+      [SAML]: { kind: 'unknown' },
+      // The ID is in the list under another name: found (a rename).
+      [ID_LISTED]: { kind: 'found', id: 'R_acme/api' },
+      [ID_GONE]: { kind: 'gone' },
+      [ID_UNKNOWN]: { kind: 'unknown' },
+    });
+    // The row of a devspace whose repository is not listed still says `not on GitHub` for a refused access.
+    await h.sidebar.render();
+    expect(rowOf('acme/saml').notOnGitHub).toBe(true);
+  });
+
+  // A repository deleted and created again under the same name: the old ID is gone, but the name is on GitHub.
+  it('gives a devspace the repository of its name when GitHub lists one with another ID', async () => {
+    const ID_LISTED = '55555555-5555-4555-8555-555555555555';
+    const ID_FOUND = '66666666-6666-4666-8666-666666666666';
+    const ID_GONE = '77777777-7777-4777-8777-777777777777';
+    await h.registry.add(devspace(ID_LISTED, 'acme/api', { repositoryId: 'R_old_api' }));
+    await h.registry.add(devspace(ID_FOUND, 'acme/web', { repositoryId: 'R_old_web' }));
+    await h.registry.add(devspace(ID_GONE, 'acme/shop', { repositoryId: 'R_old_shop' }));
+    const ID_FAILED = '88888888-8888-4888-8888-888888888888';
+    const ID_REFUSED = '99999999-9999-4999-8999-999999999999';
+    await h.registry.add(devspace(ID_FAILED, 'acme/slow', { repositoryId: 'R_old_slow' }));
+    await h.registry.add(devspace(ID_REFUSED, 'acme/saml', { repositoryId: 'R_old_saml' }));
+    h.discovery.refresh.mockResolvedValue(data([{ ...info('acme/api'), id: 'R_new_api' }]));
+    h.discovery.lookUpRepository.mockImplementation(async (repository: string) => {
+      if (repository === 'acme/web') return { ...info('acme/web'), id: 'R_new_web' };
+      if (repository === 'acme/slow') throw new Error('secondary rate limit');
+      if (repository === 'acme/saml') return 'noAccess';
+      return 'notFound';
+    });
+    h.discovery.getRepositoriesById.mockResolvedValue(
+      new Map([['R_old_api', null], ['R_old_web', null], ['R_old_shop', null], ['R_old_slow', null], ['R_old_saml', null]]),
+    );
+    const answers: Array<ReadonlyMap<string, unknown>> = [];
+    h.sidebar.onDidCheckRepositories((each) => answers.push(each));
+    await h.sidebar.initialize();
+    await h.sidebar.refreshDiscovery();
+    expect(Object.fromEntries(answers[0])).toEqual({
+      // In the list, and found by the lookup by name: the devspace takes that repository and its ID.
+      [ID_LISTED]: { kind: 'found', id: 'R_new_api' },
+      [ID_FOUND]: { kind: 'found', id: 'R_new_web' },
+      // Neither the ID nor the name: gone.
+      [ID_GONE]: { kind: 'gone' },
+      // The ID is gone, but the lookup of the name failed or was refused: unknown.
+      [ID_FAILED]: { kind: 'unknown' },
+      [ID_REFUSED]: { kind: 'unknown' },
+    });
+  });
+
+  it('leaves the devspaces of a failed lookup by ID unknown, and asks nothing for owners outside the scan scope', async () => {
+    const ID_A = '55555555-5555-4555-8555-555555555555';
+    const ID_B = '66666666-6666-4666-8666-666666666666';
+    await h.registry.add(devspace(ID_A, 'acme/deleted', { repositoryId: 'R_deleted' }));
+    await h.registry.add(devspace(ID_B, 'other/thing', { repositoryId: 'R_other' }));
+    h.settings.owners = ['acme'];
+    // The list of the refresh has the scope of the setting.
+    h.discovery.refresh.mockResolvedValue({ ...data([info('acme/api')]), scope: ['acme'] });
+    h.discovery.getRepositoriesById.mockRejectedValue(new Error('getaddrinfo ENOTFOUND api.github.com'));
+    const answers: Array<ReadonlyMap<string, unknown>> = [];
+    h.sidebar.onDidCheckRepositories((each) => answers.push(each));
+    await h.sidebar.initialize();
+    await h.sidebar.refreshDiscovery();
+    expect(h.discovery.getRepositoriesById.mock.calls.map((call) => call[0])).toEqual([['R_deleted']]);
+    expect(Object.fromEntries(answers[0])).toEqual({ [ID_A]: { kind: 'unknown' } });
+  });
+
+  it('shows the plan of a devspace whose repository is gone in its row, with the flags of its menu', async () => {
+    const since = iso(NOW - 2 * 86_400_000);
+    const clean = { branch: 'main', uncommittedFiles: 0, unpushedCommits: 0, stashes: 0, recordedAt: iso(NOW - 60_000) };
+    // Its days count from the check that announced them, two days ago.
+    await h.registry.add(devspace(GONE, 'acme/gone', { repositoryGoneSince: since, repositoryRemovalFrom: since, repositoryRemovalDays: 7, repositoryGoneCheckedAt: iso(NOW - 3_600_000), gitSummary: clean }));
+    await h.registry.add(devspace(OLD, 'acme/old', { repositoryGoneSince: since, gitSummary: { ...clean, unpushedCommits: 1 } }));
+    await h.registry.add(devspace(FAILS, 'acme/fails', { repositoryGoneSince: since, keepWhenRepositoryGone: true, gitSummary: clean }));
+    await h.registry.add(devspace(API, 'acme/api', { repositoryGoneSince: since }));
+    await signedIn();
+    await h.sidebar.render();
+    const day = new Date(Date.parse(since) + 7 * 86_400_000).toLocaleDateString('en', { day: 'numeric', month: 'short' });
+    expect(rowOf('acme/gone').description).toContain(`${StateTexts.notOnGitHub} · removal on ${day}`);
+    expect(rowOf('acme/gone').contextValue).toMatch(/;goneRemovable(;|$)/);
+    expect(rowOf('acme/old').description).toContain('stays: local work');
+    expect(rowOf('acme/fails').description).toContain('stays: your choice');
+    expect(rowOf('acme/fails').contextValue).toMatch(/;goneKept(;|$)/);
+    // Without a record of the Git state.
+    expect(rowOf('acme/api').description).toContain('stays: Git state unknown');
+    // Days that never counted count from the next check, which announces them: the row shows that day.
+    await h.registry.updateDevspace(GONE, (entry) => {
+      delete entry.repositoryRemovalFrom;
+    });
+    await h.sidebar.render();
+    const next = new Date(NOW + 7 * 86_400_000).toLocaleDateString('en', { day: 'numeric', month: 'short' });
+    expect(rowOf('acme/gone').description).toContain(`${StateTexts.notOnGitHub} · removal on ${next}`);
+    h.settings.deletedRepositories = 'ask';
+    await h.sidebar.render();
+    expect(rowOf('acme/gone').description).toMatch(new RegExp(`${StateTexts.notOnGitHub}( |$)`));
+    expect(rowOf('acme/gone').description).not.toContain('removal on');
+    expect(rowOf('acme/gone').contextValue).not.toMatch(/gone(Removable|Kept)/);
+  });
+
   it('runs one refresh at a time and reuses the running one', async () => {
     let finish!: (value: DiscoveryData) => void;
     h.discovery.refresh.mockImplementation(() => new Promise<DiscoveryData>((resolve) => (finish = resolve)));
@@ -400,6 +544,21 @@ describe('Sidebar', () => {
     await h.sidebar.refreshStates();
     expect(rowOf('acme/api').state).toBe('stopped');
     expect(rowOf('acme/api').contextValue).toContain('canStart');
+  });
+
+  // R-DS-012: only a read of the engine allows an automatic removal; an empty answer without a read does not.
+  it('says that the engine answered only after a read of its states', async () => {
+    await h.registry.add(devspace(API, 'acme/api'));
+    await signedIn();
+    h.service.refreshStates.mockResolvedValueOnce({ runtime: new Map(), branches: new Map() });
+    await h.sidebar.refreshStates();
+    expect(h.sidebar.statesReadFromEngine()).toBe(true);
+    h.service.refreshStates.mockResolvedValueOnce({ runtime: new Map(), branches: new Map(), notRead: true });
+    await h.sidebar.refreshStates();
+    expect(h.sidebar.statesReadFromEngine()).toBe(false);
+    h.service.refreshStates.mockResolvedValueOnce({ runtime: undefined, branches: new Map() });
+    await h.sidebar.refreshStates();
+    expect(h.sidebar.statesReadFromEngine()).toBe(false);
   });
 
   it('falls back to the states of the registry when Docker runs but its answer could not be read', async () => {

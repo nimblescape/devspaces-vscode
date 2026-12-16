@@ -229,6 +229,8 @@ describe('EXTENSION_LABEL_KEYS', () => {
       // The prepare key and helper image of the prepared devspace image.
       'prepared',
       'repository',
+      // The node ID of the repository on GitHub, on the workspace volume (R-DS-012).
+      'repository-id',
       'service-data',
       'volume',
       // The label of the helper image.

@@ -45,6 +45,7 @@ import type {
 } from '../core/types';
 import { possibleSources, sourceOf, sourceOperationKey } from '../core/devspaceSource';
 import { isProcessAlive, stopAfterSeconds } from '../core/session/sessionRules';
+import { outsideSshPrompts } from '../core/sshAskpass';
 import { decideReopen, pipelineJustRan, sortPendingOperations } from './activationRules';
 import type { VsCodeGitHubAuth } from './auth';
 import { Commands, type CommandName } from './commands';
@@ -66,6 +67,8 @@ import { showErrorMessage, showInformationMessage, showWarningMessage } from './
 import { selectOwners } from './ownerSelector';
 import { setShowOnlyDevspaces } from './devspacesOnly';
 import { FROM_PROGRESS_NOTIFICATION, HIDE_NOTIFICATIONS_COMMAND, runWithProgress, type BusyChange } from './progress';
+import { GoneRepositories } from './goneRepositories';
+import { GoneTexts, deletedRepositoriesOf, type RepositoryAnswer } from '../core/goneRepositories';
 import type { RemoteDockerCommands } from './remoteDockerCommands';
 import type { WslAfterInstall } from '../core/docker/wslAfterInstall';
 import type { WslSetupCommands } from './wslSetupCommands';
@@ -516,11 +519,37 @@ export class Controller implements vscode.Disposable {
   private listSelectFailed = false;
   /** The VS Code command that hides the notifications failed (showLog); logged once per window. */
   private hideNotificationsFailed = false;
+  /** The devspaces whose repository is gone (R-DS-012): the answers of the checks, their notifications and removals. */
+  private readonly goneRepositories: GoneRepositories;
 
   constructor(private readonly deps: ControllerDeps) {
     this.clock = deps.clock ?? systemClock;
     this.isAlive = deps.isAlive ?? isProcessAlive;
     this.rowActivations = new RowActivationTracker(this.clock);
+    this.goneRepositories = new GoneRepositories({
+      logger: deps.logger,
+      registry: deps.registry,
+      settings: deps.settings,
+      clock: this.clock,
+      locale: () => vscode.env.language,
+      rows: () => repositoryRows(deps.sidebar.model()),
+      refreshStates: () => deps.sidebar.refreshStates(),
+      engineAnswered: () => deps.sidebar.statesReadFromEngine?.() ?? false,
+      render: () => deps.sidebar.render(),
+      loginOf: (devspace) => deps.sidebar.currentAccounts.find((account) => account.id === devspace.owner.id)?.login,
+      remove: (devspace) => this.removeGoneDevspace(devspace),
+      // The buttons of the notifications run as their own operation on the Docker host of the devspace (retryOn), as
+      // the commands of its row do, also when another host became the current one meanwhile.
+      deleteDevspace: async (devspaceId) => {
+        const devspace = await deps.registry.get(devspaceId);
+        if (devspace !== undefined) await this.retryOn(devspace, () => this.delete({ kind: 'devspace', devspaceId }))();
+      },
+      openDevspace: async (devspaceId) => {
+        const devspace = await deps.registry.get(devspaceId);
+        if (devspace !== undefined) await this.retryOn(devspace, () => this.startTarget(this.devspaceTarget(devspace)))();
+      },
+      showLog: () => this.logger.show(),
+    });
   }
 
   private get logger(): OutputChannelLogger {
@@ -579,6 +608,8 @@ export class Controller implements vscode.Disposable {
       editRepositoryGroups: () => this.deps.repositoryGroupsEditor.open(),
       turnOffHostAccessChecks: (argument) => this.turnOffHostAccessChecks(parseCommandArgument(argument)),
       turnOnHostAccessChecks: (argument) => this.turnOnHostAccessChecks(parseCommandArgument(argument)),
+      keepDevspace: (argument) => this.setKeepWhenGone(parseCommandArgument(argument), true),
+      allowAutomaticRemoval: (argument) => this.setKeepWhenGone(parseCommandArgument(argument), false),
       keepRunning: (argument) => this.setKeepRunning(parseCommandArgument(argument), true),
       stopWhenClosed: (argument) => this.setKeepRunning(parseCommandArgument(argument), false),
       closeAndKeepRunning: () => this.closeAndKeepRunning(),
@@ -647,6 +678,9 @@ export class Controller implements vscode.Disposable {
       'vmSettings',
       'openConsole',
       'dockerHostsSettings',
+      // Only the registry entry of the devspace changes (R-DS-012).
+      'keepDevspace',
+      'allowAutomaticRemoval',
     ]);
     // The commands of the engine that a host row of the view "Docker Hosts" passes: on that host, whatever host
     // Devspaces uses now.
@@ -711,6 +745,15 @@ export class Controller implements vscode.Disposable {
     return (Object.keys(handlers) as CommandName[]).map((name) =>
       vscode.commands.registerCommand(Commands[name], (argument: unknown, selection: unknown) => run(name, argument, selection)),
     );
+  }
+
+  /**
+   * The answers of a check of the repositories of the devspaces (Sidebar.onDidCheckRepositories, R-DS-012): recorded,
+   * named, and the devspaces whose time has come are removed, in the background.
+   */
+  onRepositoriesChecked(answers: ReadonlyMap<string, RepositoryAnswer>): void {
+    if (this.disposed) return;
+    this.background(this.goneRepositories.onChecked(answers), 'handle the devspaces whose repository is gone');
   }
 
   /** Status bar "Updating owner/name…" while a pipeline runs. */
@@ -1385,6 +1428,90 @@ export class Controller implements vscode.Disposable {
     }
   }
 
+  /**
+   * Keep Devspace and Allow Automatic Removal (R-DS-012) of the devspace of a row whose repository is gone: from the
+   * menu of the row in the repository view or the simple view Docker Hosts. Only the registry entry changes.
+   */
+  private async setKeepWhenGone(argument: CommandArgument, keep: boolean): Promise<void> {
+    const target = await this.resolveTarget(argument, 'devspace', ControllerTexts.selectDevspaceToKeep);
+    const devspace = this.requireDevspace(target);
+    if (!target || !devspace) return;
+    if (keep) await this.goneRepositories.keep(devspace.id);
+    else await this.goneRepositories.allowRemoval(devspace.id);
+    this.deps.dockerHosts?.invalidate(dockerHostOf(devspace));
+  }
+
+  /**
+   * The automatic removal of a devspace whose repository is gone (R-DS-012), with the code of Delete and without a
+   * question: one operation on the current Docker host, only for a devspace there that no window of this computer uses
+   * and no other window works on, with the additional volumes and the volumes of its services that are its own (the
+   * worker keeps the others), and only while nothing of it runs (the worker checks it again under its lock:
+   * `onlyStopped`). Never shows an error: a refusal is logged, and the next check tries again. True when the devspace
+   * is gone from the registry afterwards.
+   */
+  async removeGoneDevspace(devspace: Devspace): Promise<boolean> {
+    await this.ready;
+    if (this.disposed || this.removingFrom !== undefined) return false;
+    const repository = devspace.repository;
+    let removed = false;
+    try {
+      // A removal of the background: an SSH login of a remote Docker host asks nothing (outsideSshPrompts), also when a
+      // flow of the user started the list refresh that found the repository gone, and within the progress notification.
+      const outcome = await outsideSshPrompts(() =>
+        this.gate.run(this.keyOfDevspace(repository, devspace), 'Automatic removal', () =>
+          this.withDockerTarget(async () => {
+            const target = await this.operationTarget();
+            if (!isOnDockerHost(devspace, target.host)) {
+              this.logger.info(`The devspace of ${repository} is not removed now: it is not on the current Docker host.`);
+              return;
+            }
+            if ((await this.otherWindowRemoval(target.host)) !== undefined) return;
+            // Also a window that is opening it (its fresh pending connection file, before its busy mark); when the files
+            // of the windows cannot be read, connectingDevspaces throws, and nothing is removed.
+            if (
+              (await this.otherWindowMark(devspace.id)) !== undefined ||
+              this.isAttachedHere(devspace) ||
+              (await this.connectedInOtherWindow(devspace.id)) ||
+              (await this.connectingDevspaces()).has(devspace.id)
+            ) {
+              this.logger.info(`The devspace of ${repository} is not removed now: a window uses it, opens it, or works on it.`);
+              return;
+            }
+            // Another window may have removed it while this one waited for the gate: then this window says nothing.
+            if ((await this.deps.registry.get(devspace.id)) === undefined) return;
+            // The user may have turned the removal off while this one waited (the worker checks the entry again).
+            if (deletedRepositoriesOf(this.deps.settings()).mode !== 'remove') {
+              this.logger.info(`The devspace of ${repository} is not removed: the setting deletedRepositories is no longer remove.`);
+              return;
+            }
+            // The engine still runs now, read as the sidebar reads it (refreshStates): never by starting a VM that was
+            // stopped meanwhile, nor on a Docker host that cannot be read. Then the worker starts nothing either.
+            const states = await this.deps.service.refreshStates(new Set());
+            if (states.runtime === undefined || states.notRead === true) {
+              this.logger.info(`The devspace of ${repository} is not removed now: the Docker engine does not run, or its states could not be read. Devspaces does not start it for this.`);
+              return;
+            }
+            await runWithProgress({
+              title: GoneTexts.removing(repository),
+              repository,
+              task: (progress, signal) =>
+                outsideSshPrompts(() =>
+                  this.deps.service.deleteInWorker(devspace.id, { progress, signal, additionalVolumesToRemove: devspace.additionalVolumes ?? [], onlyStopped: true }),
+                ),
+            });
+            removed = (await this.deps.registry.get(devspace.id)) === undefined;
+          }),
+        ),
+      );
+      if (!outcome.started) this.logger.info(`The devspace of ${repository} is not removed now: ${outcome.running} of it runs.`);
+    } catch (error) {
+      this.logger.warn(`The devspace of ${repository} could not be removed by itself: ${errorMessage(error)}`);
+    } finally {
+      if (!this.disposed) this.background(this.deps.sidebar.refreshStates(), 'update the sidebar');
+    }
+    return removed;
+  }
+
   /** Delete: safety check, confirmation, then the removal. */
   async delete(argument: CommandArgument): Promise<void> {
     const target = await this.resolveTarget(argument, 'devspace', ControllerTexts.selectDevspaceToDelete);
@@ -1396,47 +1523,75 @@ export class Controller implements vscode.Disposable {
       return;
     }
     let openInstead = false;
-    await this.operation(
-      this.operationKey(target),
-      'Delete',
-      async () => {
-        // The check of Delete and its questions run in the worker of the Docker host (deleteCheck.ts: the Git state,
-        // the data of services, the volumes that Delete may remove); the coordination of the windows below stays here.
-        const otherWindow = await this.connectedInOtherWindow(devspace.id);
-        const decision = await runWithProgress({
-          title: ControllerTexts.checkingChanges(repository),
-          cancellable: true,
-          task: (progress, signal) => this.deps.service.deleteCheckInWorker(devspace.id, { progress, signal, repository, otherWindow }),
-        });
-        if (decision.decision === 'open') openInstead = true;
-        if (decision.decision !== 'delete') return;
-        const additionalVolumesToRemove = decision.additionalVolumesToRemove;
-        // Delete is possible in every state; during an operation of another window it runs afterwards.
-        if (!(await this.waitForOtherWindowOperation(repository, devspace.id))) return;
-        const current = await this.deps.registry.get(devspace.id);
-        if (!current) {
-          this.logger.info(`The devspace of ${repository} does not exist anymore. Nothing is deleted.`);
-          return;
-        }
-        const request: HandOffRequest = { operation: 'delete', reason: 'manual', additionalVolumesToRemove };
-        if (this.isAttachedHere(current)) {
-          await this.handOffNow(repository, current, request, 'delete');
-          return;
-        }
-        // A window that is connected closes its connection first.
-        if (await this.connectedInOtherWindow(current.id)) {
-          await this.requestOtherWindowHandOff(repository, current, request);
-          return;
-        }
-        await this.deleteWithProgress(repository, current, additionalVolumesToRemove);
-      },
-      { retry: this.retryOn(devspace, () => this.delete({ kind: 'devspace', devspaceId: devspace.id })) },
-    );
+    // The Git state recorded before the check of Delete; `checked`: the check started (markUsedAfterCheck).
+    let recordedBefore: string | undefined;
+    let checked = false;
+    try {
+      await this.operation(
+        this.operationKey(target),
+        'Delete',
+        async () => {
+          // The check of Delete and its questions run in the worker of the Docker host (deleteCheck.ts: the Git state,
+          // the data of services, the volumes that Delete may remove); the coordination of the windows below stays here.
+          const otherWindow = await this.connectedInOtherWindow(devspace.id);
+          recordedBefore = (await this.deps.registry.get(devspace.id))?.gitSummary?.recordedAt;
+          checked = true;
+          const decision = await runWithProgress({
+            title: ControllerTexts.checkingChanges(repository),
+            cancellable: true,
+            task: (progress, signal) => this.deps.service.deleteCheckInWorker(devspace.id, { progress, signal, repository, otherWindow }),
+          });
+          if (decision.decision === 'open') openInstead = true;
+          if (decision.decision !== 'delete') return;
+          const additionalVolumesToRemove = decision.additionalVolumesToRemove;
+          // Delete is possible in every state; during an operation of another window it runs afterwards.
+          if (!(await this.waitForOtherWindowOperation(repository, devspace.id))) return;
+          const current = await this.deps.registry.get(devspace.id);
+          if (!current) {
+            this.logger.info(`The devspace of ${repository} does not exist anymore. Nothing is deleted.`);
+            return;
+          }
+          const request: HandOffRequest = { operation: 'delete', reason: 'manual', additionalVolumesToRemove };
+          if (this.isAttachedHere(current)) {
+            await this.handOffNow(repository, current, request, 'delete');
+            return;
+          }
+          // A window that is connected closes its connection first.
+          if (await this.connectedInOtherWindow(current.id)) {
+            await this.requestOtherWindowHandOff(repository, current, request);
+            return;
+          }
+          await this.deleteWithProgress(repository, current, additionalVolumesToRemove);
+        },
+        { retry: this.retryOn(devspace, () => this.delete({ kind: 'devspace', devspaceId: devspace.id })) },
+      );
+    } finally {
+      // Every path that leaves the devspace in place: no to the question, a cancel, an error, a refused hand-off.
+      if (checked) await this.markUsedAfterCheck(devspace.id, recordedBefore);
+    }
     if (openInstead) {
       const fresh = await this.deps.registry.get(devspace.id);
       if (fresh) {
         await this.startTarget(this.devspaceTarget(fresh));
       }
+    }
+  }
+
+  /**
+   * After a check of Delete that left the devspace in place: when the check recorded the Git state of the running dev container
+   * (its `recordedAt` is not `recordedBefore`), the devspace stays in use after that record. So it is marked as seen in
+   * use after it (DevspaceRegistry.markSeenInUse), and the record does not count as the state after its last use
+   * (recordedWork): the automatic removal of a devspace whose repository is gone (R-DS-012) waits for the record of its
+   * next release or stop. A failure is logged.
+   */
+  private async markUsedAfterCheck(devspaceId: string, recordedBefore: string | undefined): Promise<void> {
+    try {
+      const recordedAt = (await this.deps.registry.get(devspaceId))?.gitSummary?.recordedAt;
+      const recorded = recordedAt === undefined ? Number.NaN : Date.parse(recordedAt);
+      if (recordedAt === recordedBefore || !Number.isFinite(recorded)) return;
+      await this.deps.registry.markSeenInUse(devspaceId, new Date(Math.max(this.clock.now(), recorded + 1)).toISOString());
+    } catch (error) {
+      this.logger.info(`The use of the devspace after the check of Delete could not be recorded: ${errorMessage(error)}`);
     }
   }
 

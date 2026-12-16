@@ -27,7 +27,7 @@ import {
 import { sourceSegment } from '../devspaceSource';
 import { MAX_RESTORE_ENTRIES, parseDevspaceSource } from '../helperChannel/protocol';
 import { parseConfigCheckEntry } from '../storage/configCheckEntry';
-import { isConfigPathLabelValue, repositoryFolder, resourceName } from '../names';
+import { isConfigPathLabelValue, isRepositoryNodeId, repositoryFolder, resourceName } from '../names';
 import { DEFAULT_CONFIG_PATH, isRepositoryName } from '../pipeline/recordRules';
 import { boundServiceFolders, MAX_SERVICE_FOLDERS, MAX_SERVICE_PATH_LENGTH } from '../git/gitSummary';
 import { dockerHostField } from '../docker/dockerHost';
@@ -269,6 +269,7 @@ const RESTORED_FIELDS = new Set([
   'serviceVolumes',
   'serviceFolders',
   'serviceFoldersOverflow',
+  'repositoryId',
 ]);
 
 /** Why one restored entry is left out. */
@@ -322,6 +323,8 @@ function restoredEntry(entry: unknown, dockerHost: string): Devspace {
     throw invalid('its volume has not the name of its devspace');
   }
   if (!isTime(createdAt) || !isTime(lastUsedAt)) throw invalid('a time');
+  // The node ID of the repository from the label of the volume (R-DS-012).
+  if (fields.repositoryId !== undefined && !isRepositoryNodeId(fields.repositoryId)) throw invalid('the ID of its repository');
   if (typeof owner !== 'object' || owner === null || Array.isArray(owner)) throw invalid('its owner');
   const { id: ownerId, login, ...rest } = owner as Record<string, unknown>;
   // The owner label gives the entry its owner again; its login follows at the next open.
@@ -358,6 +361,7 @@ function restoredEntry(entry: unknown, dockerHost: string): Devspace {
     ...(services.length > 0 ? { serviceVolumes: services } : {}),
     ...(folders.folders.length > 0 ? { serviceFolders: folders.folders } : {}),
     ...(folders.overflow ? { serviceFoldersOverflow: true } : {}),
+    ...(isRepositoryNodeId(fields.repositoryId) ? { repositoryId: fields.repositoryId } : {}),
   };
 }
 
@@ -658,7 +662,7 @@ async function record(host: HostSide, call: string, args: unknown[], context: Re
       if (context.repository === undefined || request.repository !== context.repository) {
         throw new HelperOperationError('invalid', 'The devspace of the request is of another repository than the one of the operation.', false);
       }
-      const entry = await records.createDevspace(request.id, request.repository, request.configPath, openScope(dockerHost), request.defaultImage);
+      const entry = await records.createDevspace(request.id, request.repository, request.configPath, openScope(dockerHost), request.defaultImage, request.repositoryId);
       // The new entry, or the one of the repository of the account on the Docker host that another window created
       // meanwhile (the open uses it, as openFirst does): every later request of the operation is for it.
       context.devspace.id = entry.id;

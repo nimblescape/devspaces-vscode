@@ -54,6 +54,7 @@ describe('the questions of Delete and the Git state on this computer', () => {
     const summary = { branch: 'main', uncommittedFiles: 1, unpushedCommits: 0, recordedAt: '2026-10-04T10:00:00.000Z' } as GitSummary;
     await extensionHostSide(all).records.recordGitSummary('e1', summary);
     expect(registry.updateDevspace).toHaveBeenCalledWith('e1', expect.any(Function));
-    expect(devspace.gitSummary).toEqual(summary);
+    // With the time of the clock of this window (here 0), not of the Docker host that read it (R-DS-012).
+    expect(devspace.gitSummary).toEqual({ ...summary, recordedAt: '1970-01-01T00:00:00.000Z' });
   });
 });

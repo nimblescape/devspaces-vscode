@@ -108,6 +108,7 @@ import {
 import { parseImageReference, registryDisplayName } from '../imageCheck/reference';
 import { parseJsonc } from '../jsonc';
 import { Messages, listSome } from '../messages';
+import { automaticRemovalRefusal } from '../goneRepositories';
 import {
   CONFIG_FOLDER,
   CONTAINER_CONFIG_UNKNOWN_LABEL,
@@ -119,6 +120,7 @@ import {
   LABEL_OWNER_ID,
   LABEL_PREPARED,
   LABEL_REPOSITORY,
+  LABEL_REPOSITORY_ID,
   LABEL_SERVICE_DATA,
   LABEL_VOLUME,
   SERVICE_DATA,
@@ -131,6 +133,7 @@ import {
   devspaceImageName,
   devspaceImageRepository,
   isConfigPathLabelValue,
+  isRepositoryNodeId,
   hasDevspaceImageLabel,
   isKeyOnlyImage,
   newDevspaceId,
@@ -789,6 +792,8 @@ function workspaceVolumeLabels(devspace: Devspace): Record<string, string> {
   const labels = volumeLabels(devspace);
   if (devspace.defaultImage !== undefined) labels[LABEL_DEFAULT_IMAGE] = devspace.defaultImage;
   else labels[LABEL_CONFIG_PATH] = devspace.configPath;
+  // The node ID of the repository on GitHub (R-DS-012), when the first open knew it.
+  if (isRepositoryNodeId(devspace.repositoryId)) labels[LABEL_REPOSITORY_ID] = devspace.repositoryId;
   return labels;
 }
 
@@ -1001,6 +1006,8 @@ export function devspaceOfVolume(volume: VolumeInfo, now: string, dockerHost: st
     return { skipped: `The volume ${volume.name} has an invalid configuration path label and is skipped.` };
   }
   const configPath = labelledConfigPath ?? DEFAULT_CONFIG_PATH;
+  // The node ID of the repository (R-DS-012): only a valid one; an invalid label is left out, the check finds it again.
+  const repositoryId = volume.labels[LABEL_REPOSITORY_ID];
   const source: DevspaceSource = defaultImage !== undefined ? { kind: 'defaultImage', image: defaultImage } : { kind: 'configuration', configPath };
   // Only a volume with the name that the extension gives the devspace of these labels: a configuration cannot create
   // such a volume (the host access policy refuses these names and the labels of volumes), so labels on any other volume
@@ -1021,6 +1028,7 @@ export function devspaceOfVolume(volume: VolumeInfo, now: string, dockerHost: st
     lastUsedAt: now,
     owner: { id: ownerId, login: '' },
     ...dockerHostField(dockerHost),
+    ...(isRepositoryNodeId(repositoryId) ? { repositoryId } : {}),
   };
 }
 
@@ -1142,6 +1150,8 @@ export class DevspaceService extends OperationBase {
       owner: ownerOf(session.account),
       // And to the Docker host of the operation.
       ...dockerHostField(dockerHost),
+      // The node ID of its repository on GitHub, when the window knows it (R-DS-012): also in the label of the volume.
+      ...(isRepositoryNodeId(target.repositoryId) ? { repositoryId: target.repositoryId } : {}),
     };
     try {
       await this.openRecords.createDevspace(devspace);
@@ -6769,7 +6779,7 @@ export class DevspaceService extends OperationBase {
    * Delete. The caller made the safety check and closed a connected window. Runs in the worker (deleteInWorker sends it
    * there).
    */
-  async delete(devspaceId: string, options: OperationOptions & { additionalVolumesToRemove: readonly string[] }): Promise<void> {
+  async delete(devspaceId: string, options: OperationOptions & { additionalVolumesToRemove: readonly string[]; onlyStopped?: boolean }): Promise<void> {
     const devspace = await this.deps.registry.get(devspaceId);
     if (!devspace) {
       await this.removeDevspaceFiles(devspaceId);
@@ -6793,10 +6803,16 @@ export class DevspaceService extends OperationBase {
 
   private async deleteLocked(
     devspace: Devspace,
-    options: OperationOptions & { additionalVolumesToRemove: readonly string[] },
+    options: OperationOptions & { additionalVolumesToRemove: readonly string[]; onlyStopped?: boolean },
   ): Promise<void> {
     const { docker } = this.deps;
-    await this.startDocker(options.signal);
+    // The automatic removal of a devspace whose repository is gone (R-DS-012) never starts Docker: an engine that does
+    // not run keeps everything.
+    if (options.onlyStopped === true) {
+      if (!(await docker.isRunning(options.signal))) throw new Error(`Docker does not run; the devspace of ${devspace.repository} was not removed, and Docker was not started for it.`);
+    } else {
+      await this.startDocker(options.signal);
+    }
     this.throwIfCancelled(options.signal);
     this.logger.info(`Deleting the devspace of ${devspace.repository} (${devspace.id}).`);
     // The wait for the operation of another window and the mark in one (markBusyWaiting).
@@ -6811,6 +6827,22 @@ export class DevspaceService extends OperationBase {
         const ownership = await this.workspaceVolumeOwnership(env);
         if (ownership === 'unreadable') throw new Error(`The labels of the volume ${env.volumeName} could not be read; nothing was removed.`);
         const byName = ownership !== 'foreign';
+        // The automatic removal of a devspace whose repository is gone (R-DS-012) removes only a stopped devspace: a
+        // container that runs now (the user started it since the window looked) keeps everything.
+        // Also the containers of its Docker Compose project, which can lack the ID label (anyContainerRuns), and its dev
+        // container by name; a list that fails counts as running.
+        // The entry as it is now, under the lock: Keep Devspace, an answer "found", no announced day or one that has
+        // not come, or a new record of work (a use since the window looked) keeps everything too
+        // (automaticRemovalRefusal).
+        if (options.onlyStopped === true) {
+          const latest = await this.deps.registry.get(env.id);
+          const refusal = latest === undefined ? 'it is no longer in the list of the devspaces' : automaticRemovalRefusal(latest, ownership === 'own', this.deps.clock.now());
+          if (refusal !== undefined) throw new Error(`The devspace of ${env.repository} is not removed by itself: ${refusal}; nothing was removed.`);
+          const dev = byName ? await docker.findContainer(env.id, env.containerName).catch(() => 'unknown' as const) : undefined;
+          if (dev === 'unknown' || dev?.state === 'running' || (await this.anyContainerRuns(env))) {
+            throw new Error(`A container of the devspace of ${env.repository} runs; nothing was removed.`);
+          }
+        }
         // A running prepare of the devspace stops first, so that its batch helper does not mount the volume any
         // more.
         if (byName) await this.stopPrepare(env, options.signal);

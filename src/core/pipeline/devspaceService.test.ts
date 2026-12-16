@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUSY_MARK_MAX_AGE_MS } from '../busy';
 import { devContainersSettings } from '../devContainers';
 import { RemovedEngineError } from '../docker/engineRemoval';
+import { NO_DOCKER_HOST_TARGET } from '../docker/dockerTargets';
 import { CommandError, UserFacingError } from '../errors';
 import { GIT_BRANCH_SCRIPT, OWNERSHIP_FIX_SCRIPT } from '../git/gitSummary';
 import { HOME_GIT_CONFIG_SCRIPT } from '../helper/containerGit';
@@ -40,6 +41,7 @@ import {
   LABEL_DEFAULT_IMAGE,
   LABEL_OWNER_ID,
   LABEL_REPOSITORY,
+  LABEL_REPOSITORY_ID,
   composeProjectName,
   configurationName,
   devspaceImageName,
@@ -234,6 +236,16 @@ describe('open: first open', () => {
     expect(h.progress.steps).toEqual(['downloadingRepository', 'checkingImage', 'downloadingImage', 'preparing', 'starting']);
     expect(h.progress.details).toEqual([]);
     expect(h.helper.silentlyCreatedVolumes).toEqual([]);
+  });
+
+  // R-DS-012: the node ID of the repository goes into the entry and onto the workspace volume.
+  it('records the node ID of the repository of the target in the entry and as a label of the volume', async () => {
+    h.docker.execHandler = (_container, command) =>
+      command[0] === 'sh' && command[2]?.includes('rev-list') ? { stdout: gitExecOutput('main') } : {};
+    await h.service.open({ ...TARGET, repositoryId: 'R_kgDOabc' }, options());
+    const env = (await h.registry.findForAccount(REPO, ACCOUNT.id))!;
+    expect(env.repositoryId).toBe('R_kgDOabc');
+    expect(h.docker.volumes.get(env.volumeName)).toMatchObject({ [LABEL_REPOSITORY_ID]: 'R_kgDOabc' });
   });
 
   it('asks before the first open of a repository of another owner', async () => {
@@ -4267,6 +4279,17 @@ describe('refreshStates', () => {
     expect(await h.operations.refreshStates(new Set([ENV_ID]))).toEqual({ runtime: new Map(), branches: new Map(), changes: new Map() });
     expect(dockerRunning).toHaveBeenCalledTimes(1);
     expect(workerRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  // R-DS-012: an automatic removal must not take the empty answer of a Docker host that was not read for "stopped".
+  it('says that Docker was not asked when the Docker host of Devspaces cannot be read', async () => {
+    const workerRefresh = vi.fn(async (): Promise<DevspaceStates> => ({ runtime: new Map(), branches: new Map(), changes: new Map() }));
+    const dockerRunning = vi.fn(async () => true);
+    h = recreate({ workerRefresh, dockerRunning, dockerTarget: async () => NO_DOCKER_HOST_TARGET });
+    await seedTwo(h);
+    expect(await h.operations.refreshStates(new Set([ENV_ID]))).toEqual({ runtime: new Map(), branches: new Map(), notRead: true });
+    expect(dockerRunning).not.toHaveBeenCalled();
+    expect(workerRefresh).not.toHaveBeenCalled();
   });
 
   it('does not ask the worker when Docker does not run', async () => {

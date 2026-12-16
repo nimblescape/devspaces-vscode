@@ -5,7 +5,7 @@
 // Mutation probe: reconcileFromVolumes skips a repository label that `record restore` would leave out (more than 256
 // characters, a control character including NUL and DEL).
 import { describe, expect, it } from 'vitest';
-import { LABEL_DEVSPACE_ID, LABEL_OWNER_ID, LABEL_REPOSITORY, resourceName } from '../names';
+import { LABEL_DEVSPACE_ID, LABEL_OWNER_ID, LABEL_REPOSITORY, LABEL_REPOSITORY_ID, resourceName } from '../names';
 import { ACCOUNT, createHarness } from './devspaceService.testkit';
 
 describe('reconcileFromVolumes, the repository label', () => {
@@ -27,6 +27,22 @@ describe('reconcileFromVolumes, the repository label', () => {
       expect(await h.service.reconcileFromVolumes()).toBe(1);
       expect((await h.registry.list()).map((e) => e.repository)).toEqual([ok]);
       for (const name of skipped) expect(h.logger.warnings).toContain(`The volume ${name} has invalid labels and is skipped.`);
+    } finally {
+      h.cleanup();
+    }
+  });
+
+  // R-DS-012: the node ID of the repository comes back with the entry; an invalid one is left out.
+  it('restores the node ID of the repository from its label, and leaves out an invalid one', async () => {
+    const h = createHarness();
+    try {
+      const A = 'a0000001-0000-4000-8000-000000000001';
+      const B = 'a0000002-0000-4000-8000-000000000002';
+      h.docker.volumes.set(resourceName('acme/a', A), { [LABEL_DEVSPACE_ID]: A, [LABEL_REPOSITORY]: 'acme/a', [LABEL_OWNER_ID]: ACCOUNT.id, [LABEL_REPOSITORY_ID]: 'R_kgDOabc' });
+      h.docker.volumes.set(resourceName('acme/b', B), { [LABEL_DEVSPACE_ID]: B, [LABEL_REPOSITORY]: 'acme/b', [LABEL_OWNER_ID]: ACCOUNT.id, [LABEL_REPOSITORY_ID]: 'R kg' });
+      expect(await h.service.reconcileFromVolumes()).toBe(2);
+      expect((await h.registry.get(A))?.repositoryId).toBe('R_kgDOabc');
+      expect(await h.registry.get(B)).not.toHaveProperty('repositoryId');
     } finally {
       h.cleanup();
     }

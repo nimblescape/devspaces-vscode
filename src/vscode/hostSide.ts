@@ -165,10 +165,12 @@ export function extensionHostSide(deps: HostSideDeps, account?: GitHubAccount): 
       },
       markBusy: (devspaceId, operation, onReplaced) => busyMarks.mark(devspaceId, operation, onReplaced),
       clearBusy: (devspaceId) => busyMarks.clear(devspaceId),
-      // The Git state that the worker read, under the registry lock.
+      // The Git state that the worker read, under the registry lock, with the time of the clock of this window: it is
+      // compared with the last use, which this window records with its clock (recordedWork, R-DS-012), and the clock of
+      // a remote Docker host or of a VM may differ.
       recordGitSummary: async (devspaceId, summary) =>
         void (await deps.registry.updateDevspace(devspaceId, (entry) => {
-          entry.gitSummary = summary;
+          entry.gitSummary = { ...summary, recordedAt: isoTime(deps.clock) };
         })),
       // The entries rebuilt from the volumes, with the clock of this window.
       restore: async (entries) => {
@@ -183,8 +185,14 @@ export function extensionHostSide(deps: HostSideDeps, account?: GitHubAccount): 
       lifecycleMark: async (devspaceId, change, scope) => (await openRequests(scope)).lifecycleMark(devspaceId, change),
       openFinished: async (devspaceId, finish, scope) => (await openRequests(scope)).openFinished(devspaceId, finish),
       // The entry of a first open, its removal, the configuration and the build records (requestOpenRecords).
-      createDevspace: async (id, repository, configPath, scope, defaultImage) =>
-        (await openRequests(scope)).createDevspace({ id, repository, configPath, ...(defaultImage !== undefined ? { defaultImage } : {}) }),
+      createDevspace: async (id, repository, configPath, scope, defaultImage, repositoryId) =>
+        (await openRequests(scope)).createDevspace({
+          id,
+          repository,
+          configPath,
+          ...(defaultImage !== undefined ? { defaultImage } : {}),
+          ...(repositoryId !== undefined ? { repositoryId } : {}),
+        }),
       dropCreated: async (devspaceId, scope) => (await openRequests(scope)).dropCreated(devspaceId),
       configuration: async (devspaceId, change, scope) => (await openRequests(scope)).configuration(devspaceId, change),
       build: async (devspaceId, change, scope) => (await openRequests(scope)).build(devspaceId, change),

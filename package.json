@@ -378,6 +378,16 @@
         "category": "Devspaces"
       },
       {
+        "command": "devspaces.keepDevspace",
+        "title": "Keep Devspace",
+        "category": "Devspaces"
+      },
+      {
+        "command": "devspaces.allowAutomaticRemoval",
+        "title": "Allow Automatic Removal",
+        "category": "Devspaces"
+      },
+      {
         "command": "devspaces.keepRunning",
         "title": "Keep Running When Closed",
         "category": "Devspaces"
@@ -620,6 +630,14 @@
         },
         {
           "command": "devspaces.turnOnHostAccessChecks",
+          "when": "false"
+        },
+        {
+          "command": "devspaces.keepDevspace",
+          "when": "false"
+        },
+        {
+          "command": "devspaces.allowAutomaticRemoval",
           "when": "false"
         },
         {
@@ -1046,6 +1064,16 @@
           "group": "1_actions@3"
         },
         {
+          "command": "devspaces.keepDevspace",
+          "when": "view == devspaces.hosts && viewItem =~ /^simpleDevspace;(.*;)?goneRemovable(;|$)/",
+          "group": "1_actions@4"
+        },
+        {
+          "command": "devspaces.allowAutomaticRemoval",
+          "when": "view == devspaces.hosts && viewItem =~ /^simpleDevspace;(.*;)?goneKept(;|$)/",
+          "group": "1_actions@4"
+        },
+        {
           "command": "devspaces.turnOffHostAccessChecks",
           "when": "view == devspaces.hosts && viewItem =~ /^simpleDevspace;(.*;)?hostAccessChecked(;|$)/",
           "group": "2_hostAccess@1"
@@ -1111,6 +1139,16 @@
           "group": "1_actions@7"
         },
         {
+          "command": "devspaces.keepDevspace",
+          "when": "view == devspaces.repositories && viewItem =~ /;goneRemovable(;|$)/",
+          "group": "1_actions@8"
+        },
+        {
+          "command": "devspaces.allowAutomaticRemoval",
+          "when": "view == devspaces.repositories && viewItem =~ /;goneKept(;|$)/",
+          "group": "1_actions@8"
+        },
+        {
           "command": "devspaces.showOnGitHub",
           "when": "view == devspaces.repositories && viewItem =~ /onGitHub/",
           "group": "2_more@4"
@@ -1146,6 +1184,16 @@
           "command": "devspaces.closeAndKeepRunning",
           "when": "viewItem =~ /;canCloseAndKeepRunning(;|$)/",
           "group": "1_more@6"
+        },
+        {
+          "command": "devspaces.keepDevspace",
+          "when": "viewItem =~ /;goneRemovable(;|$)/",
+          "group": "1_more@7"
+        },
+        {
+          "command": "devspaces.allowAutomaticRemoval",
+          "when": "viewItem =~ /;goneKept(;|$)/",
+          "group": "1_more@7"
         },
         {
           "command": "devspaces.showOnGitHub",
@@ -1436,6 +1484,32 @@
           "scope": "application",
           "default": false,
           "markdownDescription": "Show the button **Docker Hosts Settings…** (a gear) in the title bar of the view Docker Hosts. It switches the other settings of the view (actions, removals, logs, files, console) in your user settings.\n\n[The view Docker Hosts in the user guide](https://github.com/nimblescape/devspaces-vscode/blob/main/docs/guide.md#the-view-docker-hosts)"
+        },
+        "devspaces.deletedRepositories": {
+          "order": 30,
+          "type": "string",
+          "scope": "application",
+          "enum": [
+            "remove",
+            "ask",
+            "keep"
+          ],
+          "default": "remove",
+          "markdownDescription": "What Devspaces does with a devspace of this computer when GitHub no longer lists its repository for the account of the devspace: the repository was deleted, or the access was removed. It does not depend on `#devspaces.allowDestructiveActions#`.\n\n[Devspaces of deleted repositories in the user guide](https://github.com/nimblescape/devspaces-vscode/blob/main/docs/guide.md#devspaces-of-deleted-repositories)",
+          "enumDescriptions": [
+            "Remove the devspace when the days of `#devspaces.deletedRepositoriesDays#` have passed and GitHub still does not list the repository. A devspace with work that is not on GitHub, or whose Git state is not known, stays.",
+            "Show a notification and the text in the row, but remove nothing. You delete the devspace yourself.",
+            "Show only `not on GitHub` in the row, as before. No notification."
+          ]
+        },
+        "devspaces.deletedRepositoriesDays": {
+          "order": 31,
+          "type": "number",
+          "scope": "application",
+          "default": 7,
+          "minimum": 1,
+          "maximum": 90,
+          "markdownDescription": "Days from the notification that names the day of the removal of a devspace whose repository is gone until its removal (1 to 90). On that day, Devspaces asks GitHub again and removes the devspace only when GitHub still does not list the repository. Applies while `#devspaces.deletedRepositories#` is `remove`."
         },
         "devspaces.dockerHostsConsoleButton": {
           "order": 29,

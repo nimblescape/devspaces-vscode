@@ -42,6 +42,10 @@ export const Commands = {
   // The switch Keep Running When Closed of a devspace. The row context menu shows one of the two; the Command
   // Palette offers both with a picker of the devspaces, as Stop.
   keepRunning: 'devspaces.keepRunning',
+  // A devspace whose repository is gone (R-DS-012): Keep Devspace keeps it, Allow Automatic Removal undoes that (row
+  // context menu only, hidden in the Command Palette).
+  keepDevspace: 'devspaces.keepDevspace',
+  allowAutomaticRemoval: 'devspaces.allowAutomaticRemoval',
   stopWhenClosed: 'devspaces.stopWhenClosed',
   // Close and Keep Running: closes the window of a devspace; its container keeps running this time. Only in a
   // window connected to a devspace (context key devspaces.connected) and in its row.

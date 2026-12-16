@@ -6,6 +6,8 @@
 import { defaultImageOf, isSourceOf, sourceLabel } from '../core/devspaceSource';
 import { filterRepositories } from '../core/discovery/discoveryService';
 import { isRepositoryInScope } from '../core/discovery/scope';
+import { isRepositoryNodeId } from '../core/names';
+import type { RepositoryAnswer } from '../core/goneRepositories';
 import { parseDevspaceSource } from '../core/helperChannel/protocol';
 import type { RepositoryTarget } from '../core/pipeline/operationBase';
 import type { DiscoveryData, Devspace, DevspaceSource, ExtensionSettings, GitHubAccount, RepositoryInfo } from '../core/types';
@@ -51,6 +53,8 @@ export function repositoryTarget(repository: string, info: RepositoryInfo | unde
     defaultBranch: info?.defaultBranch ?? null,
     configPaths: info ? [...info.configPaths] : [],
     trusted,
+    // The node ID of the repository, which the first open keeps (R-DS-012); only a valid one.
+    ...(isRepositoryNodeId(info?.id) ? { repositoryId: info.id } : {}),
   };
 }
 
@@ -163,6 +167,49 @@ export function repositoriesToLookUp(
     result.push(devspace.repository);
   }
   return result;
+}
+
+/**
+ * The answer of one check (R-DS-012) for the repository of `devspace` from the list and the lookups by name, or
+ * `askById` when the check asks GitHub for its node ID:
+ * - a devspace with a node ID: `found` when the merged list (`listed`: of all accounts, so also when another account
+ *   sees the repository) has a repository of that ID; else `askById`, also when the list has a repository of its name
+ *   with another ID (a new repository under the old name; when GitHub then answers NOT_FOUND for the ID, the devspace
+ *   takes the repository of that name, repositoryOfName);
+ * - a devspace without one (of an earlier version): `found`, with the ID that GitHub gave, when the list has a
+ *   repository of its name or the lookup by name (`lookups`, lookUpUnlisted) found one; `gone` when the lookup by name
+ *   found it with no owner account (`null`) and GitHub answered NOT_FOUND (`notFound`); else `unknown` (not asked, a
+ *   refused access such as SAML, or the question failed).
+ */
+export function repositoryAnswerOf(
+  devspace: Pick<Devspace, 'repository' | 'repositoryId'>,
+  listed: readonly RepositoryInfo[],
+  lookups: ReadonlyMap<string, RepositoryInfo | null>,
+  notFound: ReadonlySet<string>,
+): RepositoryAnswer | 'askById' {
+  const found = (info: RepositoryInfo): RepositoryAnswer => ({ kind: 'found', ...(isRepositoryNodeId(info.id) ? { id: info.id } : {}) });
+  if (isRepositoryNodeId(devspace.repositoryId)) {
+    const byId = listed.find((info) => info.id === devspace.repositoryId);
+    return byId !== undefined ? found(byId) : 'askById';
+  }
+  const key = repositoryKey(devspace.repository);
+  const byName = listed.find((info) => repositoryKey(info.nameWithOwner) === key);
+  if (byName !== undefined) return found(byName);
+  const lookup = lookups.get(key);
+  // Missing for its account: gone only when GitHub answered NOT_FOUND, not when it refused the access (SAML).
+  if (lookup === null) return notFound.has(key) ? { kind: 'gone' } : { kind: 'unknown' };
+  return lookup !== undefined ? found(lookup) : { kind: 'unknown' };
+}
+
+/**
+ * The repository of the name `repository` (ignoring case) that GitHub lists: in the merged list (`listed`), or found by
+ * the lookup by name (`lookups`); undefined when there is none. For a devspace whose repository GitHub no longer
+ * returns by its ID (R-DS-012): a repository of the same name (deleted and created again) becomes the repository of the
+ * devspace, whose clone points to that name.
+ */
+export function repositoryOfName(repository: string, listed: readonly RepositoryInfo[], lookups: ReadonlyMap<string, RepositoryInfo | null>): RepositoryInfo | undefined {
+  const key = repositoryKey(repository);
+  return listed.find((info) => repositoryKey(info.nameWithOwner) === key) ?? lookups.get(key) ?? undefined;
 }
 
 export interface SourceChoice {

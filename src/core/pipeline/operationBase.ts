@@ -178,6 +178,11 @@ export interface RepositoryTarget {
   configPaths: string[];
   /** The owner is an account of Devspaces or one of its organizations (ownerTrust, src/vscode/targets.ts). */
   trusted: boolean;
+  /**
+   * The node ID of the repository on GitHub (RepositoryInfo.id), when the list of the window has it: a first open keeps
+   * it in the entry and in the label of the workspace volume (R-DS-012).
+   */
+  repositoryId?: string;
 }
 
 export interface OperationOptions {

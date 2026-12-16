@@ -122,12 +122,13 @@ export interface HostRecords {
   openFinished(devspaceId: string, finish: HostOpenFinish, scope?: OpenRequestScope): Promise<Devspace | undefined>;
   /**
    * `record createDevspace`, the entry of a first open: the worker picks its ID and names the repository, the
-   * configuration and, for a default-image devspace, its default image; the extension builds the rest (its account,
+   * configuration, for a default-image devspace its default image, and the node ID of the repository when the open
+   * knows it (R-DS-012); the extension builds the rest (its account,
    * clock and create mark, the Docker host of the operation, the names) and binds the operation to the devspace. The
    * answer is the new entry, or the one of the source of the repository that another window of the account created
    * meanwhile.
    */
-  createDevspace(id: string, repository: string, configPath: string, scope?: OpenRequestScope, defaultImage?: string): Promise<Devspace>;
+  createDevspace(id: string, repository: string, configPath: string, scope?: OpenRequestScope, defaultImage?: string, repositoryId?: string): Promise<Devspace>;
   /** `record dropCreated`, only the entry that the operation created, with the create mark of the window. */
   dropCreated(devspaceId: string, scope?: OpenRequestScope): Promise<void>;
   /** `record configuration`; a volume that the entry may not record is left out (and logged). */

@@ -84,7 +84,27 @@ describe('settings', () => {
       allowContentReads: false,
       dockerHostsSettingsButton: false,
       dockerHostsConsoleButton: false,
+      // A devspace whose repository GitHub no longer lists is removed 7 days after the first answer "gone" (R-DS-012).
+      deletedRepositories: 'remove',
+      deletedRepositoriesDays: 7,
     });
+  });
+
+  it('reads deletedRepositories as one of its three values, else remove, and deletedRepositoriesDays as whole days from 1 to 90', () => {
+    const mode = (value: unknown) => normalizeSettings((key) => (key === 'deletedRepositories' ? value : undefined)).deletedRepositories;
+    expect(mode('remove')).toBe('remove');
+    expect(mode('ask')).toBe('ask');
+    expect(mode('keep')).toBe('keep');
+    for (const value of ['Keep', 'delete', '', true, 1, null, undefined, ['keep']]) expect(mode(value)).toBe('remove');
+    const days = (value: unknown) => normalizeSettings((key) => (key === 'deletedRepositoriesDays' ? value : undefined)).deletedRepositoriesDays;
+    expect(days(7)).toBe(7);
+    expect(days(1)).toBe(1);
+    expect(days(90)).toBe(90);
+    expect(days(0)).toBe(1);
+    expect(days(-3)).toBe(1);
+    expect(days(91)).toBe(90);
+    expect(days(2.6)).toBe(3);
+    for (const value of ['7', Number.NaN, Number.POSITIVE_INFINITY, null, undefined, true]) expect(days(value)).toBe(7);
   });
 
   it('reads dockerHostsActions as one of its three values, and any other value as disabled', () => {
@@ -406,6 +426,7 @@ describe('settings', () => {
       stopMonitorWhenIdle: 'the-background-run',
       updateContainer: 'the-update-at-a-start',
       repositoryGroups: 'repository-groups',
+      deletedRepositories: 'devspaces-of-deleted-repositories',
     };
     for (const [key, anchor] of Object.entries(sections)) {
       expect(properties[`${SETTINGS_SECTION}.${key}`].markdownDescription, key).toContain(`(${GUIDE}${anchor})`);

@@ -14,7 +14,8 @@ import type { MissingHelperStatus } from '../core/helper/missingHelperBuild';
 import { DISCOVERY_CONCURRENCY, type DiscoveryService, type PartialDiscovery } from '../core/discovery/discoveryService';
 import { GitHubApiError, GitHubRateLimitError } from '../core/discovery/githubApi';
 import { mergeDiscovery } from '../core/discovery/mergeDiscovery';
-import { sameScope } from '../core/discovery/scope';
+import { isRepositoryInScope, sameScope } from '../core/discovery/scope';
+import { formatDay, type RepositoryAnswer } from '../core/goneRepositories';
 import { errorMessage } from '../core/errors';
 import { Actions, Messages } from '../core/messages';
 import { devspacesOfHost } from '../core/docker/dockerHost';
@@ -34,7 +35,8 @@ import { showRepositoryGroupsWarning } from './settings';
 import type { SessionCoordinator } from './sessionCoordinator';
 import { dockerStoppedRuntime, devspaceIdsOf, liveBusyDevspaceIds } from './sidebarData';
 import { CoalescingTask, mapLimit } from './tasks';
-import { findRepositoryInfo, listedRepositories, ownerTrust, pickerRepositories, repositoriesToLookUp, repositoryKey } from './targets';
+import { isRepositoryNodeId } from '../core/names';
+import { findRepositoryInfo, listedRepositories, ownerTrust, pickerRepositories, repositoriesToLookUp, repositoryAnswerOf, repositoryKey, repositoryOfName } from './targets';
 import { buildTreeModel, repositoryEntriesOf, type DevspaceRuntime, type OwnerGroup, type StatesUnknown, type TreeInput } from './treeModel';
 import { REPOSITORIES_VIEW_ID, type RepositoriesTreeProvider } from './treeView';
 
@@ -141,6 +143,8 @@ export class Sidebar implements vscode.Disposable {
    */
   private statesUnread: { dockerHost: string; reachable: boolean; removed?: true } | undefined;
   private liveBranches: ReadonlyMap<string, string> = new Map();
+  /** The last read of the states reached the engine of the current Docker host and read the states there. */
+  private engineAnswered = false;
   /** The change counts read from the running containers at the last state refresh (TreeInput.liveChanges). */
   private liveChanges: ReadonlyMap<string, GitChanges> = new Map();
   private lookups: ReadonlyMap<string, RepositoryInfo | null> = new Map();
@@ -180,6 +184,7 @@ export class Sidebar implements vscode.Disposable {
   private readonly discoveryTask = new CoalescingTask(() => this.runRefresh());
   private readonly statesEmitter = new vscode.EventEmitter<void>();
   private readonly renderEmitter = new vscode.EventEmitter<void>();
+  private readonly checksEmitter = new vscode.EventEmitter<ReadonlyMap<string, RepositoryAnswer>>();
   /** The model of the last render, also while the view shows the Docker setup (model). */
   private groups: readonly OwnerGroup[] = [];
   /** The input of the last render, without the patterns of repositoryGroups (groupingInput). */
@@ -190,6 +195,13 @@ export class Sidebar implements vscode.Disposable {
 
   /** Fires after each render of the view (for the preview of the repository groups editor). */
   readonly onDidRender: vscode.Event<void> = this.renderEmitter.event;
+
+  /**
+   * Fires after each check of the repositories of the devspaces (R-DS-012), which follows a refresh that loaded a list:
+   * the answer for each devspace of the accounts on the current Docker host whose repository is in the scan scope
+   * (devspace ID → RepositoryAnswer).
+   */
+  readonly onDidCheckRepositories: vscode.Event<ReadonlyMap<string, RepositoryAnswer>> = this.checksEmitter.event;
 
   constructor(private readonly deps: SidebarDeps) {
     this.clock = deps.clock ?? systemClock;
@@ -415,6 +427,15 @@ export class Sidebar implements vscode.Disposable {
     return [...this.lists.values()].some((state) => state.data !== undefined);
   }
 
+  /**
+   * Whether the last read of the states (refreshStates) reached the engine of the current Docker host and read the
+   * states of its devspaces there; false when the engine did not run or could not be read (the rows then show what the
+   * registry alone says).
+   */
+  statesReadFromEngine(): boolean {
+    return this.engineAnswered;
+  }
+
   /** Branch read from the running container at the last state refresh. */
   liveBranch(devspaceId: string): string | undefined {
     return this.liveBranches.get(devspaceId);
@@ -478,6 +499,7 @@ export class Sidebar implements vscode.Disposable {
     this.timer = undefined;
     this.clearRateLimitRetry();
     this.statesEmitter.dispose();
+    this.checksEmitter.dispose();
     this.renderEmitter.dispose();
   }
 
@@ -519,6 +541,8 @@ export class Sidebar implements vscode.Disposable {
       signedIn: this.signedIn,
       repositoryLookups: this.lookups,
       formatTime,
+      formatDay: (time, withYear) => formatDay(time, vscode.env.language, withYear),
+      now: this.clock.now(),
     };
     this.lastInput = input;
     const groups = await this.groupedModel(input, repositoryGroups);
@@ -647,6 +671,9 @@ export class Sidebar implements vscode.Disposable {
       if (running || (dockerHost !== '' && states.distributionStopped !== true)) unread = { dockerHost, reachable: running };
     }
     this.runtime = runtime;
+    // The engine answered this read (R-DS-012: an automatic removal needs it, and never starts the engine); not when
+    // Docker was not asked (a Docker host that cannot be read now), whose empty runtime shows every devspace stopped.
+    this.engineAnswered = states.runtime !== undefined && states.notRead !== true;
     this.statesUnread = unread;
     this.liveBranches = states.branches;
     this.liveChanges = states.changes ?? new Map();
@@ -737,8 +764,11 @@ export class Sidebar implements vscode.Disposable {
     // As before several accounts: only after a list loaded (without internet access, or while GitHub refuses the lists
     // for its rate limit, the lookups of the last refresh stay).
     if (refreshed && changes === this.accountChanges && !this.disposed) {
-      const lookups = await this.lookUpUnlisted();
+      const { lookups, notFound } = await this.lookUpUnlisted();
       if (changes === this.accountChanges) this.lookups = lookups;
+      // The check of the repositories of the devspaces (R-DS-012), with the same lookups.
+      const answers = changes === this.accountChanges && !this.disposed ? await this.checkRepositories(lookups, notFound) : undefined;
+      if (answers !== undefined && changes === this.accountChanges && !this.disposed) this.checksEmitter.fire(answers);
     }
     this.setLoaded();
     this.renderInBackground();
@@ -857,9 +887,12 @@ export class Sidebar implements vscode.Disposable {
    * devspaces. A repository that one of these accounts could not ask about (a failed question, or an owner whose token
    * GitHub rejected) stays unknown, unless another account finds it.
    */
-  private async lookUpUnlisted(): Promise<Map<string, RepositoryInfo | null>> {
+  private async lookUpUnlisted(): Promise<{ lookups: Map<string, RepositoryInfo | null>; notFound: Set<string> }> {
     const result = new Map<string, RepositoryInfo | null>();
     const unknown = new Set<string>();
+    // The repositories that GitHub answered NOT_FOUND for, without a refused access (R-DS-012: only these are gone).
+    const notFound = new Set<string>();
+    const refused = new Set<string>();
     const listed = listedRepositories(this.data);
     const available = await this.availableDevspaces();
     for (const account of this.accounts) {
@@ -877,8 +910,11 @@ export class Sidebar implements vscode.Disposable {
       await mapLimit(repositories, DISCOVERY_CONCURRENCY, async (repository) => {
         if (this.disposed) return;
         try {
-          const info = await this.deps.discovery.getRepository(repository, token);
-          result.set(repositoryKey(repository), info ?? null);
+          const answer = await this.deps.discovery.lookUpRepository(repository, token);
+          const key = repositoryKey(repository);
+          result.set(key, typeof answer === 'string' ? null : answer);
+          if (answer === 'notFound') notFound.add(key);
+          else if (answer === 'noAccess') refused.add(key);
         } catch (error) {
           unknown.add(repositoryKey(repository));
           this.deps.logger.info(`GitHub could not be asked for ${repository}: ${errorMessage(error)}`);
@@ -886,7 +922,72 @@ export class Sidebar implements vscode.Disposable {
       });
     }
     for (const key of unknown) if (result.get(key) === null) result.delete(key);
-    return result;
+    return { lookups: result, notFound: new Set([...notFound].filter((key) => result.get(key) === null && !refused.has(key))) };
+  }
+
+  /**
+   * The check of the repositories of the devspaces (R-DS-012): for each devspace of the accounts on the current Docker
+   * host whose repository is in the scan scope, whether GitHub still has its repository. The list and the lookups by
+   * name of this refresh answer first (repositoryAnswerOf); the node IDs that they do not answer are asked with the
+   * token of the owner account of their devspace (DiscoveryService.getRepositoriesById), so the answer `gone` comes only
+   * from GitHub. An account that cannot ask (not signed in, a rejected token) and a failed question leave its devspaces
+   * `unknown`. Never throws.
+   */
+  private async checkRepositories(lookups: ReadonlyMap<string, RepositoryInfo | null>, notFound: ReadonlySet<string>): Promise<Map<string, RepositoryAnswer>> {
+    const answers = new Map<string, RepositoryAnswer>();
+    try {
+      const listed = listedRepositories(this.data);
+      const owners = this.deps.settings().owners;
+      const available = (await this.availableDevspaces()).filter((devspace) => isRepositoryInScope(owners, devspace.repository));
+      for (const account of this.accounts) {
+        if (this.disposed) break;
+        const byId: Devspace[] = [];
+        for (const devspace of available.filter((each) => each.owner.id === account.id)) {
+          const answer = repositoryAnswerOf(devspace, listed, lookups, notFound);
+          if (answer === 'askById') byId.push(devspace);
+          else answers.set(devspace.id, answer);
+        }
+        if (byId.length === 0) continue;
+        const unknown = () => {
+          for (const devspace of byId) answers.set(devspace.id, { kind: 'unknown' });
+        };
+        const session = (await this.authSignedIn(account)) ? await this.readSession(account) : undefined;
+        if (session?.account.id !== account.id) {
+          unknown();
+          continue;
+        }
+        try {
+          const found = await this.deps.discovery.getRepositoriesById(
+            byId.map((devspace) => devspace.repositoryId as string),
+            session.token,
+          );
+          for (const devspace of byId) {
+            const repository = found.get(devspace.repositoryId as string);
+            if (repository === null) {
+              const ofName = repositoryOfName(devspace.repository, listed, lookups);
+              if (ofName !== undefined) {
+                // Its repository is gone, but GitHub lists one of its name (deleted and created again): the clone of
+                // the devspace points to that name, so the devspace takes that repository (and its ID) and is not gone.
+                this.deps.logger.info(`GitHub no longer returns the repository of the devspace of ${devspace.repository} by its ID, but lists a repository of that name: the devspace takes that repository.`);
+                answers.set(devspace.id, { kind: 'found', ...(isRepositoryNodeId(ofName.id) ? { id: ofName.id } : {}) });
+              } else {
+                // Gone only when the lookup of its name answered NOT_FOUND too; a lookup that failed or was refused
+                // (or none) leaves it unknown.
+                answers.set(devspace.id, notFound.has(repositoryKey(devspace.repository)) ? { kind: 'gone' } : { kind: 'unknown' });
+              }
+              continue;
+            }
+            answers.set(devspace.id, repository === undefined ? { kind: 'unknown' } : { kind: 'found', id: repository.id });
+          }
+        } catch (error) {
+          unknown();
+          this.deps.logger.info(`GitHub could not be asked for the repositories of ${byId.length} devspaces of ${account.login}: ${errorMessage(error)}`);
+        }
+      }
+    } catch (error) {
+      this.deps.logger.warn(`The repositories of the devspaces could not be checked: ${errorMessage(error)}`);
+    }
+    return answers;
   }
 
   /** GitHub rejected the token of `account` (HTTP 401): offer a new sign-in of that account, once per window. */
