@@ -418,9 +418,20 @@ describe('Sidebar', () => {
     await h.registry.add(devspace(ID_LISTED, 'acme/api', { repositoryId: 'R_old_api' }));
     await h.registry.add(devspace(ID_FOUND, 'acme/web', { repositoryId: 'R_old_web' }));
     await h.registry.add(devspace(ID_GONE, 'acme/shop', { repositoryId: 'R_old_shop' }));
+    const ID_FAILED = '88888888-8888-4888-8888-888888888888';
+    const ID_REFUSED = '99999999-9999-4999-8999-999999999999';
+    await h.registry.add(devspace(ID_FAILED, 'acme/slow', { repositoryId: 'R_old_slow' }));
+    await h.registry.add(devspace(ID_REFUSED, 'acme/saml', { repositoryId: 'R_old_saml' }));
     h.discovery.refresh.mockResolvedValue(data([{ ...info('acme/api'), id: 'R_new_api' }]));
-    h.discovery.lookUpRepository.mockImplementation(async (repository: string) => (repository === 'acme/web' ? { ...info('acme/web'), id: 'R_new_web' } : 'notFound'));
-    h.discovery.getRepositoriesById.mockResolvedValue(new Map([['R_old_api', null], ['R_old_web', null], ['R_old_shop', null]]));
+    h.discovery.lookUpRepository.mockImplementation(async (repository: string) => {
+      if (repository === 'acme/web') return { ...info('acme/web'), id: 'R_new_web' };
+      if (repository === 'acme/slow') throw new Error('secondary rate limit');
+      if (repository === 'acme/saml') return 'noAccess';
+      return 'notFound';
+    });
+    h.discovery.getRepositoriesById.mockResolvedValue(
+      new Map([['R_old_api', null], ['R_old_web', null], ['R_old_shop', null], ['R_old_slow', null], ['R_old_saml', null]]),
+    );
     const answers: Array<ReadonlyMap<string, unknown>> = [];
     h.sidebar.onDidCheckRepositories((each) => answers.push(each));
     await h.sidebar.initialize();
@@ -431,6 +442,9 @@ describe('Sidebar', () => {
       [ID_FOUND]: { kind: 'found', id: 'R_new_web' },
       // Neither the ID nor the name: gone.
       [ID_GONE]: { kind: 'gone' },
+      // The ID is gone, but the lookup of the name failed or was refused: unknown.
+      [ID_FAILED]: { kind: 'unknown' },
+      [ID_REFUSED]: { kind: 'unknown' },
     });
   });
 

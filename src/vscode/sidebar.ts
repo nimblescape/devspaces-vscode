@@ -963,15 +963,21 @@ export class Sidebar implements vscode.Disposable {
           );
           for (const devspace of byId) {
             const repository = found.get(devspace.repositoryId as string);
-            const ofName = repository === null ? repositoryOfName(devspace.repository, listed, lookups) : undefined;
-            if (ofName !== undefined) {
-              // Its repository is gone, but GitHub lists one of its name (deleted and created again): the clone of the
-              // devspace points to that name, so the devspace takes that repository (and its ID) and is not gone.
-              this.deps.logger.info(`GitHub no longer returns the repository of the devspace of ${devspace.repository} by its ID, but lists a repository of that name: the devspace takes that repository.`);
-              answers.set(devspace.id, { kind: 'found', ...(isRepositoryNodeId(ofName.id) ? { id: ofName.id } : {}) });
+            if (repository === null) {
+              const ofName = repositoryOfName(devspace.repository, listed, lookups);
+              if (ofName !== undefined) {
+                // Its repository is gone, but GitHub lists one of its name (deleted and created again): the clone of
+                // the devspace points to that name, so the devspace takes that repository (and its ID) and is not gone.
+                this.deps.logger.info(`GitHub no longer returns the repository of the devspace of ${devspace.repository} by its ID, but lists a repository of that name: the devspace takes that repository.`);
+                answers.set(devspace.id, { kind: 'found', ...(isRepositoryNodeId(ofName.id) ? { id: ofName.id } : {}) });
+              } else {
+                // Gone only when the lookup of its name answered NOT_FOUND too; a lookup that failed or was refused
+                // (or none) leaves it unknown.
+                answers.set(devspace.id, notFound.has(repositoryKey(devspace.repository)) ? { kind: 'gone' } : { kind: 'unknown' });
+              }
               continue;
             }
-            answers.set(devspace.id, repository === undefined ? { kind: 'unknown' } : repository === null ? { kind: 'gone' } : { kind: 'found', id: repository.id });
+            answers.set(devspace.id, repository === undefined ? { kind: 'unknown' } : { kind: 'found', id: repository.id });
           }
         } catch (error) {
           unknown();
