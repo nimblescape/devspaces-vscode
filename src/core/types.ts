@@ -202,10 +202,19 @@ export interface Devspace {
   repositoryId?: string;
   /**
    * The time (ISO) of the first check of a window that found the repository gone: GitHub returned it to no account of
-   * Devspaces (R-DS-012). The automatic removal waits from this time (deletedRepositoriesDays). Removed by a check that
-   * finds the repository again.
+   * Devspaces (R-DS-012). The rows and the messages say since when. Removed by a check that finds the repository again.
    */
   repositoryGoneSince?: string;
+  /** The time (ISO) of the last check that found the repository gone (R-DS-012). Removed with repositoryGoneSince. */
+  repositoryGoneCheckedAt?: string;
+  /**
+   * The time (ISO) from which the days of deletedRepositoriesDays count until the automatic removal (R-DS-012): the
+   * check that announced the removal with a notification while the setting deletedRepositories was `remove`. A check
+   * after a gap of more than these days without a check that found the repository gone (VS Code closed, another Docker
+   * host, an owner outside the setting owners) sets it again, with a new notification. Removed with
+   * repositoryGoneSince.
+   */
+  repositoryRemovalFrom?: string;
   /**
    * Keep Devspace: the user keeps this devspace although its repository is gone, so it is never removed by itself.
    * Removed with repositoryGoneSince, and by Allow Automatic Removal.

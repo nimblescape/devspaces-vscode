@@ -6822,10 +6822,13 @@ export class DevspaceService extends OperationBase {
         const byName = ownership !== 'foreign';
         // The automatic removal of a devspace whose repository is gone (R-DS-012) removes only a stopped devspace: a
         // container that runs now (the user started it since the window looked) keeps everything.
+        // Also the containers of its Docker Compose project, which can lack the ID label (anyContainerRuns), and its dev
+        // container by name; a list that fails counts as running.
         if (options.onlyStopped === true) {
-          const running = (await docker.devspaceContainers(env.id)).some((container) => container.state === 'running');
-          const dev = byName ? await docker.findContainer(env.id, env.containerName) : undefined;
-          if (running || dev?.state === 'running') throw new Error(`A container of the devspace of ${env.repository} runs; nothing was removed.`);
+          const dev = byName ? await docker.findContainer(env.id, env.containerName).catch(() => 'unknown' as const) : undefined;
+          if (dev === 'unknown' || dev?.state === 'running' || (await this.anyContainerRuns(env))) {
+            throw new Error(`A container of the devspace of ${env.repository} runs; nothing was removed.`);
+          }
         }
         // A running prepare of the devspace stops first, so that its batch helper does not mount the volume any
         // more.

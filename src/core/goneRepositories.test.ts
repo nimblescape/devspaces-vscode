@@ -92,52 +92,127 @@ describe('deletedRepositoriesOf', () => {
 });
 
 describe('removalPlan', () => {
+  const NOW = Date.parse('2026-12-16T08:00:00.000Z');
   const gone = devspace({ repositoryGoneSince: '2026-12-16T08:00:00.000Z' });
+  // Announced at the first check, 2026-12-16 08:00, and checked again one hour ago.
+  const counting = devspace({
+    repositoryGoneSince: '2026-12-16T08:00:00.000Z',
+    repositoryRemovalFrom: '2026-12-16T08:00:00.000Z',
+    repositoryGoneCheckedAt: '2026-12-18T07:00:00.000Z',
+  });
 
   it('is notGone without an answer "gone"', () => {
-    expect(removalPlan(devspace(), {}, 'none')).toEqual({ kind: 'notGone' });
+    expect(removalPlan(devspace(), {}, 'none', NOW)).toEqual({ kind: 'notGone' });
   });
 
   it('removes nothing with the settings ask and keep', () => {
-    expect(removalPlan(gone, { deletedRepositories: 'ask' }, 'none')).toEqual({ kind: 'noRemoval', mode: 'ask' });
-    expect(removalPlan(gone, { deletedRepositories: 'keep' }, 'none')).toEqual({ kind: 'noRemoval', mode: 'keep' });
+    expect(removalPlan(gone, { deletedRepositories: 'ask' }, 'none', NOW)).toEqual({ kind: 'noRemoval', mode: 'ask' });
+    expect(removalPlan(gone, { deletedRepositories: 'keep' }, 'none', NOW)).toEqual({ kind: 'noRemoval', mode: 'keep' });
   });
 
   it('keeps a devspace after Keep Devspace, with work, and with an unknown Git state', () => {
-    expect(removalPlan({ ...gone, keepWhenRepositoryGone: true }, {}, 'none')).toEqual({ kind: 'kept' });
-    expect(removalPlan(gone, {}, 'some')).toEqual({ kind: 'localWork' });
-    expect(removalPlan(gone, {}, 'unknown')).toEqual({ kind: 'unknownWork' });
+    expect(removalPlan({ ...counting, keepWhenRepositoryGone: true }, {}, 'none', NOW)).toEqual({ kind: 'kept' });
+    expect(removalPlan(counting, {}, 'some', NOW)).toEqual({ kind: 'localWork' });
+    expect(removalPlan(counting, {}, 'unknown', NOW)).toEqual({ kind: 'unknownWork' });
   });
 
-  it('removes after the days of the setting, counted from the first answer "gone"', () => {
-    expect(removalPlan(gone, {}, 'none')).toEqual({ kind: 'removal', at: Date.parse('2026-12-23T08:00:00.000Z') });
-    expect(removalPlan(gone, { deletedRepositoriesDays: 1 }, 'none')).toEqual({ kind: 'removal', at: Date.parse('2026-12-17T08:00:00.000Z') });
+  it('removes after the days of the setting, counted from the announced start', () => {
+    const at = Date.parse('2026-12-18T08:00:00.000Z');
+    expect(removalPlan(counting, {}, 'none', at)).toEqual({ kind: 'removal', at: Date.parse('2026-12-23T08:00:00.000Z') });
+    expect(removalPlan(counting, { deletedRepositoriesDays: 3 }, 'none', at)).toEqual({ kind: 'removal', at: Date.parse('2026-12-19T08:00:00.000Z') });
+  });
+
+  it('counts the days from now when they never counted (the next check announces them)', () => {
+    // The first answer "gone" came with the setting ask: no start of the days is recorded.
+    const since = devspace({ repositoryGoneSince: '2026-12-01T08:00:00.000Z', repositoryGoneCheckedAt: '2026-12-16T07:00:00.000Z' });
+    expect(removalPlan(since, {}, 'none', NOW)).toEqual({ kind: 'removal', at: NOW + 7 * DAY });
+  });
+
+  it('counts the days from now after more than the days without a check', () => {
+    // The last check was 8 days ago: VS Code was closed, or the devspace was on another Docker host.
+    const late = Date.parse('2026-12-26T08:00:01.000Z');
+    expect(removalPlan(counting, {}, 'none', late)).toEqual({ kind: 'removal', at: late + 7 * DAY });
+    // Exactly the days since the last check still count from the announced start.
+    const inTime = Date.parse('2026-12-25T07:00:00.000Z');
+    expect(removalPlan(counting, {}, 'none', inTime)).toEqual({ kind: 'removal', at: Date.parse('2026-12-23T08:00:00.000Z') });
   });
 });
 
 describe('applyRepositoryAnswers', () => {
   const NOW = '2026-12-16T08:00:00.000Z';
+  const none = () => 'none' as const;
 
-  it('records the first answer "gone" once and names it once', () => {
+  it('records the first answer "gone" once, names it once, and announces the day of the removal once', () => {
     const entries = [devspace({ id: 'a' }), devspace({ id: 'b', repositoryGoneSince: '2026-12-10T08:00:00.000Z' }), devspace({ id: 'c' })];
     const answers = new Map<string, RepositoryAnswer>([
       ['a', { kind: 'gone' }],
       ['b', { kind: 'gone' }],
       ['c', { kind: 'unknown' }],
     ]);
-    expect(applyRepositoryAnswers(entries, answers, NOW)).toEqual(['a']);
-    expect(entries[0].repositoryGoneSince).toBe(NOW);
-    // The days count from the first answer.
-    expect(entries[1].repositoryGoneSince).toBe('2026-12-10T08:00:00.000Z');
+    expect(applyRepositoryAnswers(entries, answers, NOW, {}, none)).toEqual({ first: ['a'], announced: ['a', 'b'] });
+    expect(entries[0]).toMatchObject({ repositoryGoneSince: NOW, repositoryRemovalFrom: NOW, repositoryGoneCheckedAt: NOW });
+    // The first answer stays; the days of b count from this check, which announces them.
+    expect(entries[1]).toMatchObject({ repositoryGoneSince: '2026-12-10T08:00:00.000Z', repositoryRemovalFrom: NOW, repositoryGoneCheckedAt: NOW });
     // An unknown answer changes nothing.
-    expect(entries[2].repositoryGoneSince).toBeUndefined();
-    expect(applyRepositoryAnswers(entries, answers, '2026-12-17T08:00:00.000Z')).toEqual([]);
-    expect(entries[0].repositoryGoneSince).toBe(NOW);
+    expect(entries[2]).not.toHaveProperty('repositoryGoneSince');
+    expect(entries[2]).not.toHaveProperty('repositoryGoneCheckedAt');
+    const next = '2026-12-17T08:00:00.000Z';
+    expect(applyRepositoryAnswers(entries, answers, next, {}, none)).toEqual({ first: [], announced: [] });
+    expect(entries[0]).toMatchObject({ repositoryGoneSince: NOW, repositoryRemovalFrom: NOW, repositoryGoneCheckedAt: next });
+  });
+
+  it('announces no day with the settings ask and keep, after Keep Devspace, and with work', () => {
+    const answers = new Map<string, RepositoryAnswer>([['a', { kind: 'gone' }]]);
+    for (const [settings, entry, work] of [
+      [{ deletedRepositories: 'ask' }, devspace({ id: 'a' }), 'none'],
+      [{ deletedRepositories: 'keep' }, devspace({ id: 'a' }), 'none'],
+      [{}, devspace({ id: 'a', keepWhenRepositoryGone: true }), 'none'],
+      [{}, devspace({ id: 'a' }), 'some'],
+      [{}, devspace({ id: 'a' }), 'unknown'],
+    ] as const) {
+      const entries = [{ ...entry }];
+      expect(applyRepositoryAnswers(entries, answers, NOW, settings, () => work)).toEqual({ first: ['a'], announced: [] });
+      expect(entries[0]).toMatchObject({ repositoryGoneSince: NOW, repositoryGoneCheckedAt: NOW });
+      expect(entries[0]).not.toHaveProperty('repositoryRemovalFrom');
+    }
+  });
+
+  it('stops the days when the work changes, and announces them again when it is on GitHub again', () => {
+    const entries = [devspace({ id: 'a' })];
+    const answers = new Map<string, RepositoryAnswer>([['a', { kind: 'gone' }]]);
+    applyRepositoryAnswers(entries, answers, NOW, {}, none);
+    expect(entries[0].repositoryRemovalFrom).toBe(NOW);
+    expect(applyRepositoryAnswers(entries, answers, '2026-12-17T08:00:00.000Z', {}, () => 'some')).toEqual({ first: [], announced: [] });
+    expect(entries[0]).not.toHaveProperty('repositoryRemovalFrom');
+    expect(applyRepositoryAnswers(entries, answers, '2026-12-18T08:00:00.000Z', {}, none)).toEqual({ first: [], announced: ['a'] });
+    expect(entries[0].repositoryRemovalFrom).toBe('2026-12-18T08:00:00.000Z');
+  });
+
+  it('announces the days again after a change of the setting to remove', () => {
+    const entries = [devspace({ id: 'a' })];
+    const answers = new Map<string, RepositoryAnswer>([['a', { kind: 'gone' }]]);
+    applyRepositoryAnswers(entries, answers, NOW, { deletedRepositories: 'keep' }, none);
+    expect(entries[0]).not.toHaveProperty('repositoryRemovalFrom');
+    const later = '2026-12-30T08:00:00.000Z';
+    expect(applyRepositoryAnswers(entries, answers, later, {}, none)).toEqual({ first: [], announced: ['a'] });
+    expect(entries[0]).toMatchObject({ repositoryGoneSince: NOW, repositoryRemovalFrom: later });
+  });
+
+  it('announces the days again after more than the days without a check', () => {
+    const entries = [devspace({ id: 'a', repositoryGoneSince: NOW, repositoryRemovalFrom: NOW, repositoryGoneCheckedAt: NOW })];
+    const answers = new Map<string, RepositoryAnswer>([['a', { kind: 'gone' }]]);
+    // 7 days after the last check: the days still count.
+    expect(applyRepositoryAnswers(entries, answers, '2026-12-23T08:00:00.000Z', {}, none)).toEqual({ first: [], announced: [] });
+    expect(entries[0].repositoryRemovalFrom).toBe(NOW);
+    // 8 days after that check: a new notice with a new day.
+    const late = '2026-12-31T08:00:00.000Z';
+    expect(applyRepositoryAnswers(entries, answers, late, {}, none)).toEqual({ first: [], announced: ['a'] });
+    expect(entries[0].repositoryRemovalFrom).toBe(late);
   });
 
   it('removes the record and Keep Devspace at an answer "found", and takes its ID', () => {
     const entries = [
-      devspace({ id: 'a', repositoryGoneSince: NOW, keepWhenRepositoryGone: true, repositoryId: 'R_old' }),
+      devspace({ id: 'a', repositoryGoneSince: NOW, repositoryGoneCheckedAt: NOW, repositoryRemovalFrom: NOW, keepWhenRepositoryGone: true, repositoryId: 'R_old' }),
       devspace({ id: 'b' }),
       devspace({ id: 'c', repositoryId: 'R_c' }),
     ];
@@ -146,9 +221,10 @@ describe('applyRepositoryAnswers', () => {
       ['b', { kind: 'found', id: 'R_b' }],
       ['c', { kind: 'found' }],
     ]);
-    expect(applyRepositoryAnswers(entries, answers, NOW)).toEqual([]);
-    expect(entries[0]).not.toHaveProperty('repositoryGoneSince');
-    expect(entries[0]).not.toHaveProperty('keepWhenRepositoryGone');
+    expect(applyRepositoryAnswers(entries, answers, NOW, {}, none)).toEqual({ first: [], announced: [] });
+    for (const field of ['repositoryGoneSince', 'repositoryGoneCheckedAt', 'repositoryRemovalFrom', 'keepWhenRepositoryGone']) {
+      expect(entries[0]).not.toHaveProperty(field);
+    }
     expect(entries[0].repositoryId).toBe('R_new');
     expect(entries[1].repositoryId).toBe('R_b');
     // An answer without an ID keeps the recorded one.
@@ -157,7 +233,7 @@ describe('applyRepositoryAnswers', () => {
 
   it('changes nothing for a devspace without an answer', () => {
     const entries = [devspace({ id: 'a', repositoryGoneSince: NOW, keepWhenRepositoryGone: true })];
-    expect(applyRepositoryAnswers(entries, new Map(), '2026-12-20T08:00:00.000Z')).toEqual([]);
+    expect(applyRepositoryAnswers(entries, new Map(), '2026-12-20T08:00:00.000Z', {}, none)).toEqual({ first: [], announced: [] });
     expect(entries[0]).toMatchObject({ repositoryGoneSince: NOW, keepWhenRepositoryGone: true });
   });
 });

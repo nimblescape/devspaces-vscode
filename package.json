@@ -1509,7 +1509,7 @@
           "default": 7,
           "minimum": 1,
           "maximum": 90,
-          "markdownDescription": "Days from the first answer of GitHub that the repository of a devspace is gone until its removal (1 to 90). On that day, Devspaces asks GitHub again and removes the devspace only when GitHub still does not list the repository. Applies while `#devspaces.deletedRepositories#` is `remove`."
+          "markdownDescription": "Days from the notification that names the day of the removal of a devspace whose repository is gone until its removal (1 to 90). On that day, Devspaces asks GitHub again and removes the devspace only when GitHub still does not list the repository. Applies while `#devspaces.deletedRepositories#` is `remove`."
         },
         "devspaces.dockerHostsConsoleButton": {
           "order": 29,

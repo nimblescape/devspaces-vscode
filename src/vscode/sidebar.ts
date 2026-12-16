@@ -541,6 +541,7 @@ export class Sidebar implements vscode.Disposable {
       repositoryLookups: this.lookups,
       formatTime,
       formatDay: (time, withYear) => formatDay(time, vscode.env.language, withYear),
+      now: this.clock.now(),
     };
     this.lastInput = input;
     const groups = await this.groupedModel(input, repositoryGroups);

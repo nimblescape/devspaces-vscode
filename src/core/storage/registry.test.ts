@@ -257,26 +257,28 @@ describe('DevspaceRegistry reading', () => {
     expect((await registry.get(ID_B))?.keepRunningOnce).toBe(true);
   });
 
-  // R-DS-012: the node ID of the repository, the time of the first answer "gone", and Keep Devspace.
-  it('reads repositoryId, repositoryGoneSince and keepWhenRepositoryGone, and drops invalid values', async () => {
+  // R-DS-012: the node ID of the repository, the times of the answers "gone", the start of the days, and Keep Devspace.
+  it('reads repositoryId, the times of a gone repository and keepWhenRepositoryGone, and drops invalid values', async () => {
+    const T = '2026-12-16T08:00:00.000Z';
     writeRaw({
       version: 1,
       devspaces: [
-        devspace(ID_A, 'o/a', { repositoryId: 'R_kgDOabc', repositoryGoneSince: '2026-12-16T08:00:00.000Z', keepWhenRepositoryGone: true }),
+        devspace(ID_A, 'o/a', { repositoryId: 'R_kgDOabc', repositoryGoneSince: T, repositoryGoneCheckedAt: T, repositoryRemovalFrom: T, keepWhenRepositoryGone: true }),
         devspace(ID_B, 'o/b'),
-        { ...devspace(ID_C, 'o/c'), repositoryId: 'R kg', repositoryGoneSince: 'yesterday', keepWhenRepositoryGone: 'yes' },
-        { ...devspace(ID_D, 'o/d'), repositoryId: 'R_' + 'a'.repeat(100), repositoryGoneSince: 5 },
+        { ...devspace(ID_C, 'o/c'), repositoryId: 'R kg', repositoryGoneSince: 'yesterday', repositoryGoneCheckedAt: 'now', repositoryRemovalFrom: 'soon', keepWhenRepositoryGone: 'yes' },
+        { ...devspace(ID_D, 'o/d'), repositoryId: 'R_' + 'a'.repeat(100), repositoryGoneSince: 5, repositoryGoneCheckedAt: 5, repositoryRemovalFrom: null },
       ],
     });
     const registry = new DevspaceRegistry(paths);
     const list = await registry.list();
-    expect(list.map((entry) => [entry.repositoryId, entry.repositoryGoneSince, entry.keepWhenRepositoryGone])).toEqual([
-      ['R_kgDOabc', '2026-12-16T08:00:00.000Z', true],
-      [undefined, undefined, undefined],
-      [undefined, undefined, undefined],
-      [undefined, undefined, undefined],
+    const fields = ['repositoryId', 'repositoryGoneSince', 'repositoryGoneCheckedAt', 'repositoryRemovalFrom', 'keepWhenRepositoryGone'] as const;
+    expect(list.map((entry) => fields.map((field) => entry[field]))).toEqual([
+      ['R_kgDOabc', T, T, T, true],
+      [undefined, undefined, undefined, undefined, undefined],
+      [undefined, undefined, undefined, undefined, undefined],
+      [undefined, undefined, undefined, undefined, undefined],
     ]);
-    for (const key of ['repositoryId', 'repositoryGoneSince', 'keepWhenRepositoryGone']) expect(key in list[2], key).toBe(false);
+    for (const key of fields) expect(key in list[2], key).toBe(false);
   });
 
   it('reads lifecycleIncomplete with and without the field, and drops an invalid value', async () => {

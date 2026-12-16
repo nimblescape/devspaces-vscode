@@ -45,6 +45,7 @@ import type {
 } from '../core/types';
 import { possibleSources, sourceOf, sourceOperationKey } from '../core/devspaceSource';
 import { isProcessAlive, stopAfterSeconds } from '../core/session/sessionRules';
+import { outsideSshPrompts } from '../core/sshAskpass';
 import { decideReopen, pipelineJustRan, sortPendingOperations } from './activationRules';
 import type { VsCodeGitHubAuth } from './auth';
 import { Commands, type CommandName } from './commands';
@@ -1449,28 +1450,34 @@ export class Controller implements vscode.Disposable {
     const repository = devspace.repository;
     let removed = false;
     try {
-      const outcome = await this.gate.run(this.keyOfDevspace(repository, devspace), 'Automatic removal', () =>
-        this.withDockerTarget(async () => {
-          const target = await this.operationTarget();
-          if (!isOnDockerHost(devspace, target.host)) {
-            this.logger.info(`The devspace of ${repository} is not removed now: it is not on the current Docker host.`);
-            return;
-          }
-          if ((await this.otherWindowRemoval(target.host)) !== undefined) return;
-          if ((await this.otherWindowMark(devspace.id)) !== undefined || this.isAttachedHere(devspace) || (await this.connectedInOtherWindow(devspace.id))) {
-            this.logger.info(`The devspace of ${repository} is not removed now: a window uses it, or works on it.`);
-            return;
-          }
-          // Another window may have removed it while this one waited for the gate: then this window says nothing.
-          if ((await this.deps.registry.get(devspace.id)) === undefined) return;
-          await runWithProgress({
-            title: GoneTexts.removing(repository),
-            repository,
-            task: (progress, signal) =>
-              this.deps.service.deleteInWorker(devspace.id, { progress, signal, additionalVolumesToRemove: devspace.additionalVolumes ?? [], onlyStopped: true }),
-          });
-          removed = (await this.deps.registry.get(devspace.id)) === undefined;
-        }),
+      // A removal of the background: an SSH login of a remote Docker host asks nothing (outsideSshPrompts), also when a
+      // flow of the user started the list refresh that found the repository gone, and within the progress notification.
+      const outcome = await outsideSshPrompts(() =>
+        this.gate.run(this.keyOfDevspace(repository, devspace), 'Automatic removal', () =>
+          this.withDockerTarget(async () => {
+            const target = await this.operationTarget();
+            if (!isOnDockerHost(devspace, target.host)) {
+              this.logger.info(`The devspace of ${repository} is not removed now: it is not on the current Docker host.`);
+              return;
+            }
+            if ((await this.otherWindowRemoval(target.host)) !== undefined) return;
+            if ((await this.otherWindowMark(devspace.id)) !== undefined || this.isAttachedHere(devspace) || (await this.connectedInOtherWindow(devspace.id))) {
+              this.logger.info(`The devspace of ${repository} is not removed now: a window uses it, or works on it.`);
+              return;
+            }
+            // Another window may have removed it while this one waited for the gate: then this window says nothing.
+            if ((await this.deps.registry.get(devspace.id)) === undefined) return;
+            await runWithProgress({
+              title: GoneTexts.removing(repository),
+              repository,
+              task: (progress, signal) =>
+                outsideSshPrompts(() =>
+                  this.deps.service.deleteInWorker(devspace.id, { progress, signal, additionalVolumesToRemove: devspace.additionalVolumes ?? [], onlyStopped: true }),
+                ),
+            });
+            removed = (await this.deps.registry.get(devspace.id)) === undefined;
+          }),
+        ),
       );
       if (!outcome.started) this.logger.info(`The devspace of ${repository} is not removed now: ${outcome.running} of it runs.`);
     } catch (error) {

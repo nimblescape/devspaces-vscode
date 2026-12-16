@@ -4,9 +4,9 @@
 
 // The window's part of R-DS-012, devspaces whose repository is gone: after each check of the repositories
 // (Sidebar.onDidCheckRepositories) it writes the answers into the registry (applyRepositoryAnswers), names each devspace
-// whose repository a check found gone for the first time in one notification, and removes the devspaces whose time has
-// come (removalPlan) with the code of Delete (Controller.removeGoneDevspace), but only after a new read of their states
-// shows them stopped. The rules and the texts are in src/core/goneRepositories.ts.
+// whose repository a check found gone for the first time, or whose day of removal a check announces, in one
+// notification, and removes the devspaces whose time has come (removalPlan) with the code of Delete
+// (Controller.removeGoneDevspace), but only after a new read of their states shows them stopped. The rules and the texts are in src/core/goneRepositories.ts.
 import {
   GoneActions,
   GoneTexts,
@@ -16,7 +16,6 @@ import {
   goneSince,
   recordedWork,
   removalPlan,
-  removalTime,
   workInWords,
   type RepositoryAnswer,
   type WorkState,
@@ -121,6 +120,8 @@ export class GoneRepositories {
     const entry = await this.deps.registry.updateDevspace(devspaceId, (devspace) => {
       if (kept) devspace.keepWhenRepositoryGone = true;
       else delete devspace.keepWhenRepositoryGone;
+      // The days of a removal count again from the next check, which announces its day.
+      delete devspace.repositoryRemovalFrom;
     });
     if (entry !== undefined) this.deps.logger.info(`${kept ? 'Keep Devspace' : 'Allow Automatic Removal'}: the devspace of ${entry.repository}.`);
     await this.deps.render();
@@ -128,10 +129,17 @@ export class GoneRepositories {
 
   private async handle(answers: ReadonlyMap<string, RepositoryAnswer>): Promise<void> {
     if (answers.size === 0) return;
-    const now = this.clock.now();
     const before = new Map((await this.deps.registry.list()).map((devspace) => [devspace.id, devspace]));
-    // Not while the registry still needs its restore: the write would drop the entries that the volumes give back.
-    const first = (await this.deps.registry.update((file) => applyRepositoryAnswers(file.devspaces, answers, isoTime(this.clock)), { onlyIfClean: true })) ?? [];
+    // Not while the registry still needs its restore: the write would drop the entries that the volumes give back, and
+    // so would the write of a removal, so this check removes nothing either.
+    const applied = await this.deps.registry.update(
+      (file) => applyRepositoryAnswers(file.devspaces, answers, isoTime(this.clock), this.deps.settings(), (entry) => this.workOf(entry)),
+      { onlyIfClean: true },
+    );
+    if (applied === undefined) {
+      this.deps.logger.info('The answers of GitHub about the repositories of the devspaces are not recorded now: the list of the devspaces waits for its restore.');
+      return;
+    }
     const entries = await this.deps.registry.list();
     for (const entry of entries) {
       if (before.get(entry.id)?.repositoryGoneSince !== undefined && entry.repositoryGoneSince === undefined) {
@@ -139,16 +147,19 @@ export class GoneRepositories {
       }
     }
     await this.deps.render();
-    const settings = deletedRepositoriesOf(this.deps.settings());
-    for (const id of first) {
-      const entry = entries.find((devspace) => devspace.id === id);
-      if (entry === undefined) continue;
-      this.deps.logger.info(`GitHub returns the repository ${entry.repository} to no account of Devspaces: it was deleted, or the access was removed. The setting deletedRepositories is ${settings.mode}.`);
-      if (settings.mode !== 'keep') this.showFirst(entry);
+    const { mode } = deletedRepositoriesOf(this.deps.settings());
+    for (const entry of entries) {
+      const first = applied.first.includes(entry.id);
+      const announced = applied.announced.includes(entry.id);
+      if (!first && !announced) continue;
+      if (first) {
+        this.deps.logger.info(`GitHub returns the repository ${entry.repository} to no account of Devspaces: it was deleted, or the access was removed. The setting deletedRepositories is ${mode}.`);
+      }
+      if (mode !== 'keep') this.showNotice(entry, first, announced);
     }
-    if (settings.mode !== 'remove') return;
-    // Only after an answer "gone" of this check, and when the time has come; with the work as the row shows it.
-    const due = entries.filter((entry) => answers.get(entry.id)?.kind === 'gone' && this.dueNow(entry, this.workOf(entry), now));
+    if (mode !== 'remove') return;
+    // Only after an answer "gone" of this check, and when the day has come; with the work as the row shows it.
+    const due = entries.filter((entry) => answers.get(entry.id)?.kind === 'gone' && this.dueNow(entry, this.workOf(entry)));
     if (due.length === 0) return;
     // The states of now: the removal never relies on an older read (the user may have started the devspace since).
     await this.deps.refreshStates();
@@ -159,10 +170,10 @@ export class GoneRepositories {
     for (const entry of due) await this.removeIfStill(entry);
   }
 
-  /** The plan of `entry` with `work` is a removal whose time has come. */
-  private dueNow(entry: Devspace, work: WorkState, now: number): boolean {
-    const plan = removalPlan(entry, this.deps.settings(), work);
-    return plan.kind === 'removal' && plan.at <= now;
+  /** The plan of `entry` with `work` is a removal whose day has come. */
+  private dueNow(entry: Devspace, work: WorkState): boolean {
+    const plan = removalPlan(entry, this.deps.settings(), work, this.clock.now());
+    return plan.kind === 'removal' && plan.at <= this.clock.now();
   }
 
   /** The automatic removal of `entry`, when it is still due and its row shows it stopped. */
@@ -175,7 +186,7 @@ export class GoneRepositories {
     }
     // The entry as it is now: Keep Devspace in another window, a new use, a new answer.
     const current = await this.deps.registry.get(entry.id);
-    if (current === undefined || current.repositoryGoneSince !== entry.repositoryGoneSince || !this.dueNow(current, this.workOf(current, row), this.clock.now())) return;
+    if (current === undefined || current.repositoryGoneSince !== entry.repositoryGoneSince || !this.dueNow(current, this.workOf(current, row))) return;
     const since = goneSince(current);
     this.deps.logger.info(`The devspace of ${current.repository} is removed: GitHub has not returned its repository since ${current.repositoryGoneSince ?? ''}.`);
     let removed = false;
@@ -213,31 +224,37 @@ export class GoneRepositories {
     return undefined;
   }
 
-  /** The notification of a devspace whose repository the check found gone for the first time. */
-  private showFirst(entry: Devspace): void {
+  /**
+   * The notification of a devspace whose repository the check found gone for the first time (`first`), or whose day of
+   * removal it announces (`announced`): with the setting `ask` only the first time; with `remove` the day of the
+   * removal when it is announced, else, the first time, why the devspace stays (work, an unknown Git state).
+   */
+  private showNotice(entry: Devspace, first: boolean, announced: boolean): void {
     const settings = this.deps.settings();
-    const { mode, days } = deletedRepositoriesOf(settings);
+    const { mode } = deletedRepositoriesOf(settings);
     const login = this.deps.loginOf(entry);
     const gone = GoneTexts.gone(entry.repository, login);
+    const buttons = (...labels: string[]) => [...labels, GoneActions.showDetails];
+    const then = (choice: string | undefined) => this.onButton(entry, choice);
+    if (mode === 'ask') {
+      if (first) this.show('info', `${gone} ${GoneTexts.goneAsk}`, buttons(GoneActions.delete), then);
+      return;
+    }
     const row = this.rowOf(entry);
     const work = this.workOf(entry, row);
+    const plan = removalPlan(entry, settings, work, this.clock.now());
+    if (plan.kind === 'removal' && announced) {
+      this.show('info', `${gone} ${GoneTexts.goneRemoval(this.date(plan.at))}`, buttons(GoneActions.keepDevspace, GoneActions.deleteNow), then);
+      return;
+    }
+    if (!first) return;
+    // As the row shows it: while the devspace runs, the counts of the last read of its container; else the recorded ones.
     const counts = row?.counts ?? entry.gitSummary;
-    if (mode === 'ask') {
-      this.show('info', `${gone} ${GoneTexts.goneAsk}`, [GoneActions.delete, GoneActions.showDetails], (choice) => this.onButton(entry, choice));
-      return;
+    if (plan.kind === 'localWork' && counts !== undefined) {
+      this.show('warning', `${gone} ${GoneTexts.goneLocalWork(workInWords(counts))}`, buttons(GoneActions.openDevspace, GoneActions.delete), then);
+    } else if (plan.kind === 'localWork' || plan.kind === 'unknownWork') {
+      this.show('warning', `${gone} ${GoneTexts.goneUnknownWork}`, buttons(GoneActions.openDevspace, GoneActions.delete), then);
     }
-    if (work === 'some' && counts !== undefined) {
-      this.show('warning', `${gone} ${GoneTexts.goneLocalWork(workInWords(counts))}`, [GoneActions.openDevspace, GoneActions.delete, GoneActions.showDetails], (choice) => this.onButton(entry, choice));
-      return;
-    }
-    if (work === 'unknown') {
-      this.show('warning', `${gone} ${GoneTexts.goneUnknownWork}`, [GoneActions.openDevspace, GoneActions.delete, GoneActions.showDetails], (choice) => this.onButton(entry, choice));
-      return;
-    }
-    const since = goneSince(entry) ?? this.clock.now();
-    this.show('info', `${gone} ${GoneTexts.goneRemoval(this.date(removalTime(since, days)))}`, [GoneActions.keepDevspace, GoneActions.deleteNow, GoneActions.showDetails], (choice) =>
-      this.onButton(entry, choice),
-    );
   }
 
   private async onButton(entry: Devspace, choice: string | undefined): Promise<void> {

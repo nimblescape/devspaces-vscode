@@ -5,10 +5,10 @@
 // Devspaces whose repository is gone (R-DS-012): GitHub returns the repository of a devspace to no account of
 // Devspaces, because the repository was deleted or the access to it was removed (GitHub gives the same answer, NOT_FOUND,
 // for both). After each refresh of the list, the window asks GitHub (src/vscode/sidebar.ts), records the time of the
-// first answer "gone" in the entry, and removes the devspace when the days of the setting deletedRepositoriesDays have
-// passed, a check at that time still answers "gone", the devspace is stopped, and its Git state, recorded after its last
-// use, counts no work that is not on GitHub (src/vscode/goneRepositories.ts). This file holds the rules and the texts,
-// without `vscode`.
+// first answer "gone" in the entry, announces the day of the removal in a notification, and removes the devspace when
+// the days of the setting deletedRepositoriesDays since that notification have passed, a check at that time still
+// answers "gone", the devspace is stopped, and its Git state, recorded after its last use, counts no work that is not on
+// GitHub (src/vscode/goneRepositories.ts). This file holds the rules and the texts, without `vscode`.
 import { hasChanges, lastSeenInUse } from './messages';
 import type { DeletedRepositoriesMode, Devspace, ExtensionSettings, GitSummary } from './types';
 
@@ -54,9 +54,27 @@ export function goneSince(devspace: Pick<Devspace, 'repositoryGoneSince'>): numb
   return Number.isFinite(time) ? time : undefined;
 }
 
-/** The time of the automatic removal of a devspace whose repository is gone since `since`, after `days` days. */
-export function removalTime(since: number, days: number): number {
-  return since + days * DAY_MS;
+/** The time of the automatic removal of a devspace whose days count from `from`, after `days` days. */
+export function removalTime(from: number, days: number): number {
+  return from + days * DAY_MS;
+}
+
+function timeOf(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  const time = Date.parse(value);
+  return Number.isFinite(time) ? time : undefined;
+}
+
+/**
+ * The days of the removal count again from the next check (with a new notification): they never counted (the setting
+ * was `ask` or `keep` until now), or no check found the repository gone for more than `days` days (VS Code was closed,
+ * the devspace was on another Docker host, its owner was outside the setting owners, nobody was signed in), so that
+ * no removal comes without a notice of its day.
+ */
+function countsAgain(devspace: Pick<Devspace, 'repositoryGoneCheckedAt' | 'repositoryRemovalFrom'>, days: number, now: number): boolean {
+  const from = timeOf(devspace.repositoryRemovalFrom);
+  const checked = timeOf(devspace.repositoryGoneCheckedAt);
+  return from === undefined || checked === undefined || now - checked > days * DAY_MS;
 }
 
 /**
@@ -89,11 +107,16 @@ export function deletedRepositoriesOf(settings: Pick<ExtensionSettings, 'deleted
   };
 }
 
-/** The plan of `devspace` (RemovalPlan) with the settings and its work (`work`, as the caller knows it now). */
+/**
+ * The plan of `devspace` (RemovalPlan) with the settings and its work (`work`, as the caller knows it now) at the time
+ * `now`. The removal comes `days` days after repositoryRemovalFrom; when the days count again at the next check
+ * (countsAgain), it comes `days` days after `now`, as the next check announces it.
+ */
 export function removalPlan(
-  devspace: Pick<Devspace, 'repositoryGoneSince' | 'keepWhenRepositoryGone'>,
+  devspace: Pick<Devspace, 'repositoryGoneSince' | 'repositoryGoneCheckedAt' | 'repositoryRemovalFrom' | 'keepWhenRepositoryGone'>,
   settings: Pick<ExtensionSettings, 'deletedRepositories' | 'deletedRepositoriesDays'>,
   work: WorkState,
+  now: number,
 ): RemovalPlan {
   const since = goneSince(devspace);
   if (since === undefined) return { kind: 'notGone' };
@@ -102,34 +125,62 @@ export function removalPlan(
   if (devspace.keepWhenRepositoryGone === true) return { kind: 'kept' };
   if (work === 'some') return { kind: 'localWork' };
   if (work === 'unknown') return { kind: 'unknownWork' };
-  return { kind: 'removal', at: removalTime(since, days) };
+  const from = countsAgain(devspace, days, now) ? now : (timeOf(devspace.repositoryRemovalFrom) ?? now);
+  return { kind: 'removal', at: removalTime(from, days) };
 }
 
 /**
- * Applies the answers of one check (devspace ID → RepositoryAnswer) to the entries, in place (in a registry update):
+ * Applies the answers of one check (devspace ID → RepositoryAnswer) at the time `now` (ISO) to the entries, in place
+ * (in a registry update):
  * - `found`: the node ID of the answer becomes the ID of the entry (a devspace of an earlier version gets it; an ID of
  *   the older format is replaced by the one that GitHub gives now), and the record of a gone repository is removed,
  *   with Keep Devspace (a later answer "gone" starts again);
- * - `gone`: the first one records its time (`now`, ISO); a later one changes nothing, so the days count from the first;
+ * - `gone`: the first one records its time (repositoryGoneSince), and each one the time of the check
+ *   (repositoryGoneCheckedAt). The days of the removal (repositoryRemovalFrom) start at the check that announces the day
+ *   of the removal: with the setting `remove`, without Keep Devspace, without work that is not on GitHub (`workOf`,
+ *   as the row shows it), and when they never counted or count again (countsAgain). Otherwise no day is announced, and
+ *   the days do not count: a later check announces them when all of this holds;
  * - `unknown`, and a devspace without an answer: nothing changes.
- * Returns the IDs of the devspaces whose repository this check found gone for the first time (each is named once).
+ * Returns the IDs of the devspaces whose repository this check found gone for the first time (`first`), and of those
+ * whose day of removal it announces (`announced`).
  */
-export function applyRepositoryAnswers(devspaces: Devspace[], answers: ReadonlyMap<string, RepositoryAnswer>, now: string): string[] {
+export function applyRepositoryAnswers(
+  devspaces: Devspace[],
+  answers: ReadonlyMap<string, RepositoryAnswer>,
+  now: string,
+  settings: Pick<ExtensionSettings, 'deletedRepositories' | 'deletedRepositoriesDays'>,
+  workOf: (devspace: Devspace) => WorkState,
+): { first: string[]; announced: string[] } {
   const first: string[] = [];
+  const announced: string[] = [];
+  const { mode, days } = deletedRepositoriesOf(settings);
+  const nowTime = Date.parse(now);
   for (const devspace of devspaces) {
     const answer = answers.get(devspace.id);
     if (answer === undefined || answer.kind === 'unknown') continue;
     if (answer.kind === 'found') {
       if (answer.id !== undefined && devspace.repositoryId !== answer.id) devspace.repositoryId = answer.id;
       delete devspace.repositoryGoneSince;
+      delete devspace.repositoryGoneCheckedAt;
+      delete devspace.repositoryRemovalFrom;
       delete devspace.keepWhenRepositoryGone;
       continue;
     }
-    if (goneSince(devspace) !== undefined) continue;
-    devspace.repositoryGoneSince = now;
-    first.push(devspace.id);
+    if (goneSince(devspace) === undefined) {
+      devspace.repositoryGoneSince = now;
+      delete devspace.repositoryGoneCheckedAt;
+      delete devspace.repositoryRemovalFrom;
+      first.push(devspace.id);
+    }
+    if (mode !== 'remove' || devspace.keepWhenRepositoryGone === true || workOf(devspace) !== 'none') {
+      delete devspace.repositoryRemovalFrom;
+    } else if (countsAgain(devspace, days, nowTime)) {
+      devspace.repositoryRemovalFrom = now;
+      announced.push(devspace.id);
+    }
+    devspace.repositoryGoneCheckedAt = now;
   }
-  return first;
+  return { first, announced };
 }
 
 /** The counts of work that is not on GitHub, in words, for example `1 uncommitted file, 3 unpushed commits`. */

@@ -213,6 +213,29 @@ describe('Delete with onlyStopped', () => {
     }
   });
 
+  it('removes nothing while a container of its Docker Compose project runs without the ID label, or a list fails', async () => {
+    for (const fault of ['compose', 'composeList', 'devContainer'] as const) {
+      const h = createHarness();
+      const env = await seedDevspace(h, { container: 'stopped' });
+      if (fault === 'compose') {
+        h.docker.listProjectContainers = async () => [{ id: 'db-1', name: 'acme-db-1', state: 'running', rawState: 'running', labels: {}, image: BASE_IMAGE }];
+      } else if (fault === 'composeList') {
+        h.docker.listProjectContainers = async () => {
+          throw new Error('Cannot connect to the Docker daemon');
+        };
+      } else {
+        h.docker.findContainer = async () => {
+          throw new Error('Cannot connect to the Docker daemon');
+        };
+      }
+      const error = await caught(h.service.delete(ENV_ID, { progress: h.progress, additionalVolumesToRemove: [], onlyStopped: true }));
+      expect((error as Error).message, fault).toBe(`A container of the devspace of ${REPO} runs; nothing was removed.`);
+      expect(await h.registry.get(ENV_ID), fault).toBeDefined();
+      expect(h.docker.volumes.has(env.volumeName), fault).toBe(true);
+      h.cleanup();
+    }
+  });
+
   it('without onlyStopped, Delete removes a running devspace as before', async () => {
     const h = createHarness();
     await seedDevspace(h, { container: 'running' });

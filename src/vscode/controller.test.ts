@@ -1737,11 +1737,16 @@ describe('Devspaces whose repository is gone', () => {
 
   it('removes a devspace with the code of Delete: its additional volumes, only while it is stopped', async () => {
     await h.registry.add(devspace({ repositoryGoneSince: iso(NOW), additionalVolumes: ['api-db', 'api-cache'] }));
-    h.service.deleteInWorker.mockImplementation(async (id: string) => void (await h.registry.remove(id)));
+    let asks: boolean | undefined;
+    h.service.deleteInWorker.mockImplementation(async (id: string) => {
+      asks = sshPromptsAllowed();
+      await h.registry.remove(id);
+    });
     expect(await h.controller.removeGoneDevspace((await h.registry.get(ENV_ID))!)).toBe(true);
     expect(h.service.deleteInWorker).toHaveBeenCalledWith(ENV_ID, expect.objectContaining({ additionalVolumesToRemove: ['api-db', 'api-cache'], onlyStopped: true }));
-    // No question.
+    // No question: also no SSH question of a remote Docker host (a removal of the background), within its progress.
     expect(fakeVscode.window.showWarningMessage).not.toHaveBeenCalled();
+    expect(asks).toBe(false);
   });
 
   it('removes nothing while another window is connected to it, and says nothing when it is gone already', async () => {

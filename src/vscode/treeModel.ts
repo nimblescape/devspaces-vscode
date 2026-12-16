@@ -219,6 +219,8 @@ export interface TreeInput {
    * description (`23 Dec`), with it for the tooltip (`23 Dec 2026`). Default: the format of the process (formatDay).
    */
   formatDay?: (time: number, withYear: boolean) => string;
+  /** The time of the render (ms since 1970), for the day of the removal of a devspace whose repository is gone. */
+  now?: number;
 }
 
 /** Actions that a row offers. The flags of `contextValue` are made from these. */
@@ -1054,7 +1056,9 @@ function devspaceRow(
   // A recorded count says when it was counted; a count of the last refresh is the one of now.
   const countedAt = recorded !== undefined && timeValue(recorded.recordedAt) > 0 ? formatTime(recorded.recordedAt) : undefined;
   // What happens with a devspace whose repository is gone (R-DS-012); while the state is unknown, its recorded work.
-  const removal = gone ? removalPlan(devspace, input.settings, unknown !== undefined ? recordedWork(devspace) : workOfRow(devspace, state, input.liveChanges?.get(devspace.id))) : undefined;
+  const removal = gone
+    ? removalPlan(devspace, input.settings, unknown !== undefined ? recordedWork(devspace) : workOfRow(devspace, state, input.liveChanges?.get(devspace.id)), input.now ?? Date.now())
+    : undefined;
 
   // After a rename or transfer on GitHub the row shows the current name, while the pipeline reads the switch under the
   // registry name: the row shows the state of the switch under that name, as the pipeline applies it.

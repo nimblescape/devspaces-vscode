@@ -430,7 +430,8 @@ describe('Sidebar', () => {
   it('shows the plan of a devspace whose repository is gone in its row, with the flags of its menu', async () => {
     const since = iso(NOW - 2 * 86_400_000);
     const clean = { branch: 'main', uncommittedFiles: 0, unpushedCommits: 0, stashes: 0, recordedAt: iso(NOW - 60_000) };
-    await h.registry.add(devspace(GONE, 'acme/gone', { repositoryGoneSince: since, gitSummary: clean }));
+    // Its days count from the check that announced them, two days ago.
+    await h.registry.add(devspace(GONE, 'acme/gone', { repositoryGoneSince: since, repositoryRemovalFrom: since, repositoryGoneCheckedAt: iso(NOW - 3_600_000), gitSummary: clean }));
     await h.registry.add(devspace(OLD, 'acme/old', { repositoryGoneSince: since, gitSummary: { ...clean, unpushedCommits: 1 } }));
     await h.registry.add(devspace(FAILS, 'acme/fails', { repositoryGoneSince: since, keepWhenRepositoryGone: true, gitSummary: clean }));
     await h.registry.add(devspace(API, 'acme/api', { repositoryGoneSince: since }));
@@ -444,6 +445,13 @@ describe('Sidebar', () => {
     expect(rowOf('acme/fails').contextValue).toMatch(/;goneKept(;|$)/);
     // Without a record of the Git state.
     expect(rowOf('acme/api').description).toContain('stays: Git state unknown');
+    // Days that never counted count from the next check, which announces them: the row shows that day.
+    await h.registry.updateDevspace(GONE, (entry) => {
+      delete entry.repositoryRemovalFrom;
+    });
+    await h.sidebar.render();
+    const next = new Date(NOW + 7 * 86_400_000).toLocaleDateString('en', { day: 'numeric', month: 'short' });
+    expect(rowOf('acme/gone').description).toContain(`${StateTexts.notOnGitHub} · removal on ${next}`);
     h.settings.deletedRepositories = 'ask';
     await h.sidebar.render();
     expect(rowOf('acme/gone').description).toMatch(new RegExp(`${StateTexts.notOnGitHub}( |$)`));

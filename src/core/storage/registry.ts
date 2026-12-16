@@ -480,6 +480,8 @@ const OPTIONAL_FIELDS: ReadonlyArray<readonly [keyof Devspace, Check]> = [
   // The repository on GitHub and the removal of a devspace whose repository is gone (R-DS-012).
   ['repositoryId', isRepositoryNodeId],
   ['repositoryGoneSince', (value) => isString(value) && Number.isFinite(Date.parse(value))],
+  ['repositoryGoneCheckedAt', (value) => isString(value) && Number.isFinite(Date.parse(value))],
+  ['repositoryRemovalFrom', (value) => isString(value) && Number.isFinite(Date.parse(value))],
   ['keepWhenRepositoryGone', (value) => typeof value === 'boolean'],
 ];
 
