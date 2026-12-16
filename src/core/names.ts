@@ -38,6 +38,22 @@ export function devspaceIdLabel(devspaceId: string): string {
   return `${LABEL_DEVSPACE_ID}=${devspaceId}`;
 }
 export const LABEL_REPOSITORY = 'nimblescape.devspaces.repository';
+/**
+ * On the workspace volume of a devspace: the node ID of its repository on GitHub (Devspace.repositoryId, R-DS-012),
+ * when the open knew it. With it, a lost registry gets the ID back (devspaceOfVolume).
+ */
+export const LABEL_REPOSITORY_ID = 'nimblescape.devspaces.repository-id';
+/** The longest node ID of a repository that Devspaces keeps (isRepositoryNodeId). */
+export const MAX_REPOSITORY_NODE_ID_LENGTH = 100;
+
+/**
+ * True for a node ID of a repository as GitHub gives it (GraphQL `id`): for example `R_kgDOAbCdEf`, or an ID of the
+ * older format in base64 (`MDEwOlJlcG9zaXRvcnkx…`). Only letters, digits, `_`, `-`, `+`, `/` and `=`, at most
+ * MAX_REPOSITORY_NODE_ID_LENGTH characters, so that it can be a label value and a GraphQL variable as it is.
+ */
+export function isRepositoryNodeId(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= MAX_REPOSITORY_NODE_ID_LENGTH && /^[A-Za-z0-9_+/=-]+$/.test(value);
+}
 /** Volume label: the GitHub user ID of the account that created the devspace. */
 export const LABEL_OWNER_ID = 'nimblescape.devspaces.owner-id';
 /**
@@ -278,6 +294,7 @@ export function isKeyOnlyImage(labels: Readonly<Record<string, string>>): boolea
 export const EXTENSION_LABEL_KEYS: ReadonlySet<string> = new Set([
   LABEL_DEVSPACE_ID,
   LABEL_REPOSITORY,
+  LABEL_REPOSITORY_ID,
   LABEL_OWNER_ID,
   LABEL_VOLUME,
   LABEL_SERVICE_DATA,

@@ -24,6 +24,12 @@ describe('the parameters of the open', () => {
     // An unknown default branch (null) and none at all.
     expect(parseOpenParams({ ...FIRST, target: { ...FIRST.target, defaultBranch: null } })?.target?.defaultBranch).toBeNull();
     expect(parseOpenParams({ ...FIRST, target: { configPaths: [], trusted: true } })?.target).toEqual({ configPaths: [], trusted: true });
+    // The node ID of the repository (R-DS-012).
+    expect(parseOpenParams({ ...FIRST, target: { ...FIRST.target, repositoryId: 'R_kgDOabc123' } })?.target?.repositoryId).toBe('R_kgDOabc123');
+    expect(parseOpenParams({ ...FIRST, target: { ...FIRST.target, repositoryId: 'MDEwOlJlcG9zaXRvcnkxMjM0NTY=' } })?.target?.repositoryId).toBe('MDEwOlJlcG9zaXRvcnkxMjM0NTY=');
+    for (const repositoryId of ['', 'R kg', 'R_' + 'a'.repeat(100), 1, null]) {
+      expect(parseOpenParams({ ...FIRST, target: { ...FIRST.target, repositoryId } }), String(repositoryId)).toBeUndefined();
+    }
   });
 
   it('the computer and the settings are required', () => {

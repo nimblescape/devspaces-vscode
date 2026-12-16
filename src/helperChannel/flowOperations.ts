@@ -369,7 +369,12 @@ export function deleteOperation(engineOf: EngineOfOperation, ownHelperOf: OwnHel
       monitorSource: checked.monitorSource,
     });
     try {
-      await service.delete(checked.devspaceId, { progress: silentProgress, signal: context.signal, additionalVolumesToRemove: checked.additionalVolumesToRemove });
+      await service.delete(checked.devspaceId, {
+        progress: silentProgress,
+        signal: context.signal,
+        additionalVolumesToRemove: checked.additionalVolumesToRemove,
+        ...(checked.onlyStopped === true ? { onlyStopped: true } : {}),
+      });
       return { deleted: true } satisfies DeleteValue;
     } catch (error) {
       return flowRefusal(error, context) satisfies DeleteValue;

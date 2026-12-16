@@ -22,6 +22,8 @@ import {
   organizationFromPath,
   ORGANIZATIONS_QUERY,
   parseDiscoveryData,
+  REPOSITORIES_BY_ID_LIMIT,
+  REPOSITORIES_BY_ID_QUERY,
   REPOSITORY_QUERY,
   VIEWER_QUERY,
 } from './discoveryService';
@@ -214,6 +216,8 @@ describe('DiscoveryService.refresh', () => {
     // API order; the duplicate of octo/zeta on page 2 is dropped.
     expect(result.repositories.map((repository) => repository.nameWithOwner)).toEqual(['octo/zeta', 'acme/api', 'acme/alpha']);
     expect(result.repositories[1]).toEqual<RepositoryInfo>({
+      // The node ID of the repository (R-DS-012).
+      id: 'R_acme/api',
       nameWithOwner: 'acme/api',
       owner: 'acme',
       name: 'api',
@@ -667,6 +671,74 @@ describe('DiscoveryService single repository queries', () => {
     expect(await service(transport).getRepository('acme/saml', TOKEN)).toBeUndefined();
     await expect(service(transport).getRepository('acme/limited', TOKEN)).rejects.toThrow(/API rate limit exceeded/);
     await expect(service(transport).getRepository('acme/timeout', TOKEN)).rejects.toThrow(/Something went wrong/);
+  });
+
+  // R-DS-012: only NOT_FOUND counts as gone; a refused access (SAML) does not.
+  it('lookUpRepository tells NOT_FOUND from a refused access', async () => {
+    const replies: Record<string, Reply> = {
+      api: { body: { data: { repository: repoNode('acme/api') } } },
+      gone: { body: { data: { repository: null }, errors: [{ type: 'NOT_FOUND', message: "Could not resolve to a Repository with the name 'acme/gone'.", path: ['repository'] }] } },
+      saml: { body: { data: { repository: null }, errors: [{ type: 'FORBIDDEN', message: SAML_MESSAGE, path: ['repository'] }] } },
+      oauth: { body: { data: { repository: null }, errors: [{ type: 'NOT_FOUND', message: oauthMessage('acme'), path: ['repository'] }] } },
+      silent: { body: { data: { repository: null } } },
+      invalid: { body: { data: { repository: { name: 'invalid' } } } },
+      limited: { body: { data: null, errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }] } },
+    };
+    const transport = new FakeGitHub((request) => replies[request.variables.name as string]);
+    expect(await service(transport).lookUpRepository('acme/api', TOKEN)).toMatchObject({ id: 'R_acme/api', nameWithOwner: 'acme/api' });
+    expect(await service(transport).lookUpRepository('acme/gone', TOKEN)).toBe('notFound');
+    expect(await service(transport).lookUpRepository('acme/saml', TOKEN)).toBe('noAccess');
+    expect(await service(transport).lookUpRepository('acme/oauth', TOKEN)).toBe('noAccess');
+    expect(await service(transport).lookUpRepository('acme/silent', TOKEN)).toBe('noAccess');
+    expect(await service(transport).lookUpRepository('acme/invalid', TOKEN)).toBe('noAccess');
+    await expect(service(transport).lookUpRepository('acme/limited', TOKEN)).rejects.toThrow(/API rate limit exceeded/);
+    // getRepository keeps its answer: undefined for each of them.
+    for (const name of ['gone', 'saml', 'oauth', 'silent', 'invalid']) expect(await service(transport).getRepository(`acme/${name}`, TOKEN)).toBeUndefined();
+  });
+
+  it('getRepositoriesById answers each ID: found, gone (NOT_FOUND), or unknown', async () => {
+    const transport = new FakeGitHub((request) => {
+      const ids = request.variables.ids as string[];
+      const nodes = ids.map((id) => (id === 'R_found' ? { __typename: 'Repository', ...repoNode('acme/renamed'), id: 'R_found' } : id === 'I_issue' ? { __typename: 'Issue' } : null));
+      const errors = ids.flatMap((id, index) => {
+        if (id === 'R_gone') return [{ type: 'NOT_FOUND', message: `Could not resolve to a node with the global id of '${id}'`, path: ['nodes', index] }];
+        // Without a path: the ID in the message names the node.
+        if (id === 'R_gone2') return [{ type: 'NOT_FOUND', message: `Could not resolve to a node with the global id of '${id}'` }];
+        if (id === 'R_saml') return [{ type: 'FORBIDDEN', message: SAML_MESSAGE, path: ['nodes', index] }];
+        if (id === 'R_oauth') return [{ type: 'NOT_FOUND', message: oauthMessage('acme'), path: ['nodes', index] }];
+        if (id === 'R_mixed') return [
+          { type: 'NOT_FOUND', message: 'Could not resolve', path: ['nodes', index] },
+          { type: 'FORBIDDEN', message: 'Forbidden', path: ['nodes', index] },
+        ];
+        return [];
+      });
+      return { body: { data: { nodes }, errors } };
+    });
+    const ids = ['R_found', 'R_gone', 'R_gone2', 'R_saml', 'R_oauth', 'R_mixed', 'R_silent', 'I_issue', 'R_gone', 'not an id!'];
+    const answers = await service(transport).getRepositoriesById(ids, TOKEN);
+    expect(transport.requests).toHaveLength(1);
+    expect(transport.requests[0].query).toBe(REPOSITORIES_BY_ID_QUERY);
+    // Each valid ID once.
+    expect(transport.requests[0].variables).toEqual({ ids: ['R_found', 'R_gone', 'R_gone2', 'R_saml', 'R_oauth', 'R_mixed', 'R_silent', 'I_issue'] });
+    expect([...answers.entries()]).toEqual([
+      ['R_found', { id: 'R_found', nameWithOwner: 'acme/renamed' }],
+      ['R_gone', null],
+      ['R_gone2', null],
+    ]);
+  });
+
+  it('getRepositoriesById asks in batches, and throws when a batch failed as a whole', async () => {
+    const ids = Array.from({ length: REPOSITORIES_BY_ID_LIMIT + 3 }, (_, i) => `R_${i}`);
+    const transport = new FakeGitHub((request) => ({ body: { data: { nodes: (request.variables.ids as string[]).map(() => null) } } }));
+    // Null nodes without an error are unknown.
+    expect((await service(transport).getRepositoriesById(ids, TOKEN)).size).toBe(0);
+    expect(transport.requests.map((request) => (request.variables.ids as string[]).length)).toEqual([REPOSITORIES_BY_ID_LIMIT, 3]);
+    expect(await service(transport).getRepositoriesById([], TOKEN)).toEqual(new Map());
+
+    const failing = new FakeGitHub(() => ({ body: { data: null, errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }] } }));
+    await expect(service(failing).getRepositoriesById(['R_1'], TOKEN)).rejects.toThrow(/API rate limit exceeded/);
+    const short = new FakeGitHub(() => ({ body: { data: { nodes: [] } } }));
+    await expect(service(short).getRepositoriesById(['R_1'], TOKEN)).rejects.toThrow(/by their IDs/);
   });
 
   it('rejects an invalid repository name', async () => {

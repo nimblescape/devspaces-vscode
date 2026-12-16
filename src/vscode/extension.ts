@@ -169,6 +169,7 @@ import {
   warnInvalidHostAccessChecksOff,
 } from './settings';
 import { Sidebar } from './sidebar';
+import { goneFlag, repositoryRows } from './treeModel';
 import { DevspaceStatusBar } from './statusBar';
 import { Throttle } from './tasks';
 import { REPOSITORIES_VIEW_ID, RepositoriesTreeProvider, expandAll, revealRow, type TreeNode } from './treeView';
@@ -1675,7 +1676,16 @@ async function activateExtension(
     showLog: () => logger.show(),
     actionsAllowed: () => dockerHostsActionsAllowed(settings),
     simpleView: () => simpleDockerHostsView(settings),
-    devspaces: async (host) => devspacesOfHost(await registry.list(), host).map((devspace) => ({ id: devspace.id, repository: devspace.repository, source: sourceLabel(sourceOf(devspace)) })),
+    devspaces: async (host) => {
+      // A devspace whose repository is gone (R-DS-012) shows what its row in the repository view shows.
+      const rows = new Map(repositoryRows(sidebar.model()).flatMap((row) => (row.devspace !== undefined ? [[row.devspace.id, row] as const] : [])));
+      return devspacesOfHost(await registry.list(), host).map((devspace) => {
+        const row = rows.get(devspace.id);
+        const flag = goneFlag(row?.removal);
+        const gone = row?.gone !== undefined ? { ...row.gone, ...(flag !== undefined ? { flag } : {}) } : undefined;
+        return { id: devspace.id, repository: devspace.repository, source: sourceLabel(sourceOf(devspace)), ...(gone !== undefined ? { gone } : {}) };
+      });
+    },
     hostAccessChecks: (repository) => hostAccessChecks(repository, settings),
     vmHost,
     hostList: async () => {
@@ -2026,6 +2036,8 @@ async function activateExtension(
       if (view.visible) background(sidebar.render(), 'update the sidebar');
     }),
     sidebar.onDidRefreshStates(() => controller.onStatesRefreshed()),
+    // The devspaces whose repository is gone (R-DS-012), after each check that follows a refresh of the lists.
+    sidebar.onDidCheckRepositories((answers) => controller.onRepositoriesChecked(answers)),
     // The name of the devspace in the status bar follows the rows of the sidebar (a changed list or setting).
     sidebar.onDidRender(() => controller.onStatesRefreshed()),
     view.onDidChangeVisibility((event) => {

@@ -257,6 +257,28 @@ describe('DevspaceRegistry reading', () => {
     expect((await registry.get(ID_B))?.keepRunningOnce).toBe(true);
   });
 
+  // R-DS-012: the node ID of the repository, the time of the first answer "gone", and Keep Devspace.
+  it('reads repositoryId, repositoryGoneSince and keepWhenRepositoryGone, and drops invalid values', async () => {
+    writeRaw({
+      version: 1,
+      devspaces: [
+        devspace(ID_A, 'o/a', { repositoryId: 'R_kgDOabc', repositoryGoneSince: '2026-12-16T08:00:00.000Z', keepWhenRepositoryGone: true }),
+        devspace(ID_B, 'o/b'),
+        { ...devspace(ID_C, 'o/c'), repositoryId: 'R kg', repositoryGoneSince: 'yesterday', keepWhenRepositoryGone: 'yes' },
+        { ...devspace(ID_D, 'o/d'), repositoryId: 'R_' + 'a'.repeat(100), repositoryGoneSince: 5 },
+      ],
+    });
+    const registry = new DevspaceRegistry(paths);
+    const list = await registry.list();
+    expect(list.map((entry) => [entry.repositoryId, entry.repositoryGoneSince, entry.keepWhenRepositoryGone])).toEqual([
+      ['R_kgDOabc', '2026-12-16T08:00:00.000Z', true],
+      [undefined, undefined, undefined],
+      [undefined, undefined, undefined],
+      [undefined, undefined, undefined],
+    ]);
+    for (const key of ['repositoryId', 'repositoryGoneSince', 'keepWhenRepositoryGone']) expect(key in list[2], key).toBe(false);
+  });
+
   it('reads lifecycleIncomplete with and without the field, and drops an invalid value', async () => {
     writeRaw({
       version: 1,

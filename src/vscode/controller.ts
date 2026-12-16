@@ -66,6 +66,8 @@ import { showErrorMessage, showInformationMessage, showWarningMessage } from './
 import { selectOwners } from './ownerSelector';
 import { setShowOnlyDevspaces } from './devspacesOnly';
 import { FROM_PROGRESS_NOTIFICATION, HIDE_NOTIFICATIONS_COMMAND, runWithProgress, type BusyChange } from './progress';
+import { GoneRepositories } from './goneRepositories';
+import { GoneTexts, type RepositoryAnswer } from '../core/goneRepositories';
 import type { RemoteDockerCommands } from './remoteDockerCommands';
 import type { WslAfterInstall } from '../core/docker/wslAfterInstall';
 import type { WslSetupCommands } from './wslSetupCommands';
@@ -516,11 +518,32 @@ export class Controller implements vscode.Disposable {
   private listSelectFailed = false;
   /** The VS Code command that hides the notifications failed (showLog); logged once per window. */
   private hideNotificationsFailed = false;
+  /** The devspaces whose repository is gone (R-DS-012): the answers of the checks, their notifications and removals. */
+  private readonly goneRepositories: GoneRepositories;
 
   constructor(private readonly deps: ControllerDeps) {
     this.clock = deps.clock ?? systemClock;
     this.isAlive = deps.isAlive ?? isProcessAlive;
     this.rowActivations = new RowActivationTracker(this.clock);
+    this.goneRepositories = new GoneRepositories({
+      logger: deps.logger,
+      registry: deps.registry,
+      settings: deps.settings,
+      clock: this.clock,
+      locale: () => vscode.env.language,
+      rows: () => repositoryRows(deps.sidebar.model()),
+      refreshStates: () => deps.sidebar.refreshStates(),
+      engineAnswered: () => deps.sidebar.statesReadFromEngine?.() ?? false,
+      render: () => deps.sidebar.render(),
+      loginOf: (devspace) => deps.sidebar.currentAccounts.find((account) => account.id === devspace.owner.id)?.login,
+      remove: (devspace) => this.removeGoneDevspace(devspace),
+      deleteDevspace: (devspaceId) => this.delete({ kind: 'devspace', devspaceId }),
+      openDevspace: async (devspaceId) => {
+        const devspace = await deps.registry.get(devspaceId);
+        if (devspace !== undefined) await this.startTarget(this.devspaceTarget(devspace));
+      },
+      showLog: () => this.logger.show(),
+    });
   }
 
   private get logger(): OutputChannelLogger {
@@ -579,6 +602,8 @@ export class Controller implements vscode.Disposable {
       editRepositoryGroups: () => this.deps.repositoryGroupsEditor.open(),
       turnOffHostAccessChecks: (argument) => this.turnOffHostAccessChecks(parseCommandArgument(argument)),
       turnOnHostAccessChecks: (argument) => this.turnOnHostAccessChecks(parseCommandArgument(argument)),
+      keepDevspace: (argument) => this.setKeepWhenGone(parseCommandArgument(argument), true),
+      allowAutomaticRemoval: (argument) => this.setKeepWhenGone(parseCommandArgument(argument), false),
       keepRunning: (argument) => this.setKeepRunning(parseCommandArgument(argument), true),
       stopWhenClosed: (argument) => this.setKeepRunning(parseCommandArgument(argument), false),
       closeAndKeepRunning: () => this.closeAndKeepRunning(),
@@ -647,6 +672,9 @@ export class Controller implements vscode.Disposable {
       'vmSettings',
       'openConsole',
       'dockerHostsSettings',
+      // Only the registry entry of the devspace changes (R-DS-012).
+      'keepDevspace',
+      'allowAutomaticRemoval',
     ]);
     // The commands of the engine that a host row of the view "Docker Hosts" passes: on that host, whatever host
     // Devspaces uses now.
@@ -711,6 +739,15 @@ export class Controller implements vscode.Disposable {
     return (Object.keys(handlers) as CommandName[]).map((name) =>
       vscode.commands.registerCommand(Commands[name], (argument: unknown, selection: unknown) => run(name, argument, selection)),
     );
+  }
+
+  /**
+   * The answers of a check of the repositories of the devspaces (Sidebar.onDidCheckRepositories, R-DS-012): recorded,
+   * named, and the devspaces whose time has come are removed, in the background.
+   */
+  onRepositoriesChecked(answers: ReadonlyMap<string, RepositoryAnswer>): void {
+    if (this.disposed) return;
+    this.background(this.goneRepositories.onChecked(answers), 'handle the devspaces whose repository is gone');
   }
 
   /** Status bar "Updating owner/name…" while a pipeline runs. */
@@ -1383,6 +1420,65 @@ export class Controller implements vscode.Disposable {
     } catch (error) {
       this.logger.warn(`Close and Keep Running could not be cleared: ${errorMessage(error)}`);
     }
+  }
+
+  /**
+   * Keep Devspace and Allow Automatic Removal (R-DS-012) of the devspace of a row whose repository is gone: from the
+   * menu of the row in the repository view or the simple view Docker Hosts. Only the registry entry changes.
+   */
+  private async setKeepWhenGone(argument: CommandArgument, keep: boolean): Promise<void> {
+    const target = await this.resolveTarget(argument, 'devspace', ControllerTexts.selectDevspaceToKeep);
+    const devspace = this.requireDevspace(target);
+    if (!target || !devspace) return;
+    if (keep) await this.goneRepositories.keep(devspace.id);
+    else await this.goneRepositories.allowRemoval(devspace.id);
+    this.deps.dockerHosts?.invalidate(dockerHostOf(devspace));
+  }
+
+  /**
+   * The automatic removal of a devspace whose repository is gone (R-DS-012), with the code of Delete and without a
+   * question: one operation on the current Docker host, only for a devspace there that no window of this computer uses
+   * and no other window works on, with the additional volumes and the volumes of its services that are its own (the
+   * worker keeps the others), and only while nothing of it runs (the worker checks it again under its lock:
+   * `onlyStopped`). Never shows an error: a refusal is logged, and the next check tries again. True when the devspace
+   * is gone from the registry afterwards.
+   */
+  async removeGoneDevspace(devspace: Devspace): Promise<boolean> {
+    await this.ready;
+    if (this.disposed || this.removingFrom !== undefined) return false;
+    const repository = devspace.repository;
+    let removed = false;
+    try {
+      const outcome = await this.gate.run(this.keyOfDevspace(repository, devspace), 'Automatic removal', () =>
+        this.withDockerTarget(async () => {
+          const target = await this.operationTarget();
+          if (!isOnDockerHost(devspace, target.host)) {
+            this.logger.info(`The devspace of ${repository} is not removed now: it is not on the current Docker host.`);
+            return;
+          }
+          if ((await this.otherWindowRemoval(target.host)) !== undefined) return;
+          if ((await this.otherWindowMark(devspace.id)) !== undefined || this.isAttachedHere(devspace) || (await this.connectedInOtherWindow(devspace.id))) {
+            this.logger.info(`The devspace of ${repository} is not removed now: a window uses it, or works on it.`);
+            return;
+          }
+          // Another window may have removed it while this one waited for the gate: then this window says nothing.
+          if ((await this.deps.registry.get(devspace.id)) === undefined) return;
+          await runWithProgress({
+            title: GoneTexts.removing(repository),
+            repository,
+            task: (progress, signal) =>
+              this.deps.service.deleteInWorker(devspace.id, { progress, signal, additionalVolumesToRemove: devspace.additionalVolumes ?? [], onlyStopped: true }),
+          });
+          removed = (await this.deps.registry.get(devspace.id)) === undefined;
+        }),
+      );
+      if (!outcome.started) this.logger.info(`The devspace of ${repository} is not removed now: ${outcome.running} of it runs.`);
+    } catch (error) {
+      this.logger.warn(`The devspace of ${repository} could not be removed by itself: ${errorMessage(error)}`);
+    } finally {
+      if (!this.disposed) this.background(this.deps.sidebar.refreshStates(), 'update the sidebar');
+    }
+    return removed;
   }
 
   /** Delete: safety check, confirmation, then the removal. */

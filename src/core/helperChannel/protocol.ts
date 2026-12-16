@@ -26,7 +26,7 @@
 // a name, so no container that the operation did not start can be removed; src/helperChannel/batch.ts).
 import { createHash, randomBytes } from 'crypto';
 import { PIPE_LOADER } from '../loader/pipeLoader';
-import { LABEL_CHANNEL_STEP, LABEL_HELPER_RUN, WORKSPACES_ROOT, isConfigPathLabelValue } from '../names';
+import { LABEL_CHANNEL_STEP, LABEL_HELPER_RUN, WORKSPACES_ROOT, isConfigPathLabelValue, isRepositoryNodeId } from '../names';
 import type { DevspaceStates, StateDevspace } from '../pipeline/refreshStates';
 import { isStorageId } from '../storage/paths';
 import { LABEL_MONITOR, isSourceId, parseHeartbeatInput, MAX_IMAGE_REFERENCES, parseImageReference, parseMonitorSettings, parseReferenceDigests, type HeartbeatInput, type MonitorSettings } from '../remoteMonitor/protocol';
@@ -1249,6 +1249,11 @@ export interface DeleteParams {
   additionalVolumesToRemove: string[];
   /** The id of this computer in the Monitor (its heartbeat records; isSourceId). */
   monitorSource: string;
+  /**
+   * The automatic removal of a devspace whose repository is gone (R-DS-012): the worker removes nothing when a container
+   * of the devspace runs under its lock (the user started it since the window looked).
+   */
+  onlyStopped?: true;
 }
 
 /** Deleted, or the refusal of the pipeline. */
@@ -1259,14 +1264,15 @@ export const MAX_DELETE_VOLUMES = 1000;
 
 /** The strict check of DeleteParams (both sides). */
 export function parseDeleteParams(value: unknown): DeleteParams | undefined {
-  if (!isRecord(value) || !hasOnlyKeys(value, ['devspaceId', 'dockerHost', 'owner', 'additionalVolumesToRemove', 'monitorSource'])) return undefined;
+  if (!isRecord(value) || !hasOnlyKeys(value, ['devspaceId', 'dockerHost', 'owner', 'additionalVolumesToRemove', 'monitorSource'], ['onlyStopped'])) return undefined;
   const base = parseListConfigurationsParams({ devspaceId: value.devspaceId, dockerHost: value.dockerHost, owner: value.owner });
   if (base === undefined) return undefined;
-  const { additionalVolumesToRemove, monitorSource } = value;
+  const { additionalVolumesToRemove, monitorSource, onlyStopped } = value;
   if (!Array.isArray(additionalVolumesToRemove) || additionalVolumesToRemove.length > MAX_DELETE_VOLUMES) return undefined;
   if (!additionalVolumesToRemove.every((name) => typeof name === 'string' && DOCKER_NAME.test(name))) return undefined;
   if (!isSourceId(monitorSource)) return undefined;
-  return { ...base, additionalVolumesToRemove: [...(additionalVolumesToRemove as string[])], monitorSource };
+  if (onlyStopped !== undefined && onlyStopped !== true) return undefined;
+  return { ...base, additionalVolumesToRemove: [...(additionalVolumesToRemove as string[])], monitorSource, ...(onlyStopped === true ? { onlyStopped } : {}) };
 }
 
 /** The check of DeleteValue (the extension). */
@@ -1608,8 +1614,11 @@ export interface OpenParams {
   repository: string;
   /** An existing devspace (reconnect, reopen, switch, rebuild); not with `target`. */
   devspaceId?: string;
-  /** The open of the repository for the signed-in account (RepositoryTarget without its name); not with `devspaceId`. */
-  target?: { defaultBranch?: string | null; configPaths: string[]; trusted: boolean };
+  /**
+   * The open of the repository for the signed-in account (RepositoryTarget without its name); not with `devspaceId`.
+   * `repositoryId`: the node ID of the repository on GitHub when the list of the window has it (isRepositoryNodeId).
+   */
+  target?: { defaultBranch?: string | null; configPaths: string[]; trusted: boolean; repositoryId?: string };
   /** A manual rebuild (OpenOptions.forceRebuild). */
   forceRebuild?: true;
   /** The source of the open (OpenOptions.source): the configuration, or the default image of the setting. */
@@ -1765,12 +1774,18 @@ export function parseOpenParams(value: unknown): OpenParams | undefined {
   if (devspaceId !== undefined && !isStorageId(devspaceId)) return undefined;
   let checkedTarget: OpenParams['target'];
   if (target !== undefined) {
-    if (!isRecord(target) || !hasOnlyKeys(target, ['configPaths', 'trusted'], ['defaultBranch'])) return undefined;
-    const { defaultBranch, configPaths, trusted } = target;
+    if (!isRecord(target) || !hasOnlyKeys(target, ['configPaths', 'trusted'], ['defaultBranch', 'repositoryId'])) return undefined;
+    const { defaultBranch, configPaths, trusted, repositoryId } = target;
     if (typeof trusted !== 'boolean') return undefined;
     if (defaultBranch !== undefined && defaultBranch !== null && !plainOpenText(defaultBranch, MAX_OPEN_BRANCH_LENGTH)) return undefined;
     if (!Array.isArray(configPaths) || configPaths.length > MAX_LISTED_CONFIGURATIONS || !configPaths.every((path) => plainOpenText(path, MAX_CONFIGURATION_PATH_LENGTH))) return undefined;
-    checkedTarget = { ...(defaultBranch !== undefined ? { defaultBranch } : {}), configPaths: [...(configPaths as string[])], trusted };
+    if (repositoryId !== undefined && !isRepositoryNodeId(repositoryId)) return undefined;
+    checkedTarget = {
+      ...(defaultBranch !== undefined ? { defaultBranch } : {}),
+      configPaths: [...(configPaths as string[])],
+      trusted,
+      ...(repositoryId !== undefined ? { repositoryId } : {}),
+    };
   }
   if (forceRebuild !== undefined && forceRebuild !== true) return undefined;
   // Exactly a DevspaceSource when it is given.

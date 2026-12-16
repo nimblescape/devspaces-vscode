@@ -186,3 +186,38 @@ describe('deleteInWorker', () => {
     h.cleanup();
   });
 });
+
+// The automatic removal of a devspace whose repository is gone (R-DS-012): only a stopped devspace, checked under the
+// lock of the devspace.
+describe('Delete with onlyStopped', () => {
+  it('removes a stopped devspace with its volumes', async () => {
+    const h = createHarness();
+    await seedDevspace(h, { container: 'stopped' });
+    await h.service.delete(ENV_ID, { progress: h.progress, additionalVolumesToRemove: [], onlyStopped: true });
+    expect(await h.registry.get(ENV_ID)).toBeUndefined();
+    expect(h.docker.containers.size).toBe(0);
+    h.cleanup();
+  });
+
+  it('removes nothing while the dev container or another container of the devspace runs', async () => {
+    for (const running of ['dev', 'service'] as const) {
+      const h = createHarness();
+      const env = await seedDevspace(h, { container: running === 'dev' ? 'running' : 'stopped' });
+      if (running === 'service') h.docker.addContainer({ devspaceId: ENV_ID, name: `${env.containerName}-db`, state: 'running', image: BASE_IMAGE });
+      const error = await caught(h.service.delete(ENV_ID, { progress: h.progress, additionalVolumesToRemove: [], onlyStopped: true }));
+      expect((error as Error).message, running).toBe(`A container of the devspace of ${REPO} runs; nothing was removed.`);
+      expect(await h.registry.get(ENV_ID), running).toBeDefined();
+      expect(h.docker.containers.size, running).toBe(running === 'dev' ? 1 : 2);
+      expect(h.docker.volumes.has(env.volumeName), running).toBe(true);
+      h.cleanup();
+    }
+  });
+
+  it('without onlyStopped, Delete removes a running devspace as before', async () => {
+    const h = createHarness();
+    await seedDevspace(h, { container: 'running' });
+    await h.service.delete(ENV_ID, { progress: h.progress, additionalVolumesToRemove: [] });
+    expect(await h.registry.get(ENV_ID)).toBeUndefined();
+    h.cleanup();
+  });
+});

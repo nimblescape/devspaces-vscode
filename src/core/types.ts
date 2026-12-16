@@ -193,6 +193,24 @@ export interface Devspace {
    * effect.
    */
   lifecycleIncomplete?: string;
+  /**
+   * The node ID of the repository on GitHub (RepositoryInfo.id), which stays the same when the repository is renamed or
+   * transferred (R-DS-012). Set at the creation from the list of the window, and from a later check that finds the
+   * repository; the workspace volume carries it in its label nimblescape.devspaces.repository-id. Missing: not known
+   * yet (a devspace of an earlier version), so the check asks GitHub by the name of the repository.
+   */
+  repositoryId?: string;
+  /**
+   * The time (ISO) of the first check of a window that found the repository gone: GitHub returned it to no account of
+   * Devspaces (R-DS-012). The automatic removal waits from this time (deletedRepositoriesDays). Removed by a check that
+   * finds the repository again.
+   */
+  repositoryGoneSince?: string;
+  /**
+   * Keep Devspace: the user keeps this devspace although its repository is gone, so it is never removed by itself.
+   * Removed with repositoryGoneSince, and by Allow Automatic Removal.
+   */
+  keepWhenRepositoryGone?: boolean;
 }
 
 /**
@@ -251,6 +269,12 @@ export interface AccountAccess {
 
 /** A repository found by the discovery. */
 export interface RepositoryInfo {
+  /**
+   * The node ID of the repository on GitHub (GraphQL `id`): it stays the same after a rename or a transfer, and a new
+   * repository under the same name has another one (R-DS-012). Missing in a list of an older version, until its next
+   * refresh.
+   */
+  id?: string;
   /** `owner/name`. */
   nameWithOwner: string;
   owner: string;
@@ -550,7 +574,20 @@ export interface ExtensionSettings {
   dockerHostsSettingsButton?: boolean;
   /** The button Open Console on each host row of the view Docker Hosts: a shell on that host. Default off. */
   dockerHostsConsoleButton?: boolean;
+  /**
+   * What Devspaces does with a devspace of this computer whose repository GitHub returns to no account of Devspaces
+   * (R-DS-012): `remove` (the default) removes it deletedRepositoriesDays after the first such check, `ask` names it in
+   * a notification and removes nothing, `keep` only shows `not on GitHub` in its row. Scope `application`; it does not
+   * depend on allowDestructiveActions.
+   */
+  deletedRepositories?: DeletedRepositoriesMode;
+  /** The days from the first check that found the repository gone until the removal: 1 to 90, default 7. Scope `application`. */
+  deletedRepositoriesDays?: number;
 }
+
+/** The values of the setting deletedRepositories (R-DS-012). */
+export const DELETED_REPOSITORIES_MODES = ['remove', 'ask', 'keep'] as const;
+export type DeletedRepositoriesMode = (typeof DELETED_REPOSITORIES_MODES)[number];
 
 /** The values of the setting dockerHostsView. */
 export const DOCKER_HOSTS_VIEWS = ['simple', 'full'] as const;

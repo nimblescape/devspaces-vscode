@@ -78,6 +78,13 @@ describe('record restore', () => {
     expect(restored[1]).toEqual([{ ...ENTRY, defaultImage: 'ghcr.io/acme/base:latest' }]);
   });
 
+  // R-DS-012: the node ID of the repository is a field of the rebuild (the label of the volume).
+  it('restores the node ID of the repository', async () => {
+    const { restore, restored } = handlerOf();
+    expect(await restore([{ ...ENTRY, repositoryId: 'R_kgDOabc' }])).toEqual({ value: { added: 1, skipped: ['devspaces-x'] } });
+    expect(restored).toEqual([[{ ...ENTRY, repositoryId: 'R_kgDOabc' }]]);
+  });
+
   it('only the operation reconcile may send it', async () => {
     const { restore, restored } = handlerOf({ dockerHost: '' }, OP_DELETE);
     await expect(restore([ENTRY])).rejects.toMatchObject({ code: 'invalid' });
@@ -145,6 +152,8 @@ describe('record restore', () => {
     ['a volume of the services that is no additional volume', { ...ENTRY, additionalVolumes: ['api-db'], serviceVolumes: ['api-cache'] }],
     ['an empty list of volumes of the services', { ...ENTRY, additionalVolumes: ['api-db'], serviceVolumes: [] }],
     ['an overflow that is not true', { ...ENTRY, serviceFoldersOverflow: false }],
+    ['a node ID of the repository that is none', { ...ENTRY, repositoryId: 'R kg' }],
+    ['a record of a gone repository (not a field of a rebuild)', { ...ENTRY, repositoryGoneSince: '2026-12-16T08:00:00.000Z' }],
   ])('leaves out %s, and restores the others', async (_name, odd) => {
     const other = { ...ENTRY, id: OTHER_ID, repository: 'acme/web', volumeName: OTHER_NAME, containerName: OTHER_NAME };
     const { restore, restored, warnings } = handlerOf();

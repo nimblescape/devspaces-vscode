@@ -13,7 +13,7 @@ import { EXEC_USER, MAX_DELETE_VOLUMES } from '../helperChannel/protocol';
 import { boundServiceFolders, isGitSummary, MAX_SERVICE_FOLDERS, MAX_SERVICE_PATH_LENGTH } from '../git/gitSummary';
 import { HelperOperationError } from '../helperChannel/helperChannel';
 import { dockerHostField, isOnDockerHost } from '../docker/dockerHost';
-import { devspaceImageName, isConfigPathLabelValue, isImageKey, repositoryFolder, resourceName } from '../names';
+import { devspaceImageName, isConfigPathLabelValue, isImageKey, isRepositoryNodeId, repositoryFolder, resourceName } from '../names';
 import { ownerOf } from '../ownership';
 import { sameSource, sourceSegment } from '../devspaceSource';
 import { parseImageReference } from '../remoteMonitor/protocol';
@@ -63,7 +63,7 @@ const BUSY_MARK_FIELDS = new Set(['operation', 'since', 'pid', 'windowId']);
 /** The fields of the end of an open that the worker sends (HostOpenFinish). */
 const FINISH_FIELDS = new Set(['lifecycleMarkRead', 'lifecycleRanFor', 'remoteUser', 'remoteWorkspaceFolder', 'gitSummary']);
 /** The fields of the entry of a first open that the worker sends (CreateRequest). */
-const CREATE_FIELDS = new Set(['id', 'repository', 'configPath', 'defaultImage']);
+const CREATE_FIELDS = new Set(['id', 'repository', 'configPath', 'defaultImage', 'repositoryId']);
 /** The fields of a change of the configuration (ConfigurationChange). */
 const CONFIGURATION_FIELDS = new Set(['select', 'defaultImage', 'shutdownActionNone', 'addVolumes', 'addServiceVolumes', 'keepRefusedFor', 'serviceFolders', 'cloned']);
 /** The fields of a build record (BuildRecord) and of its Docker Compose part (ComposeBuildRecord). */
@@ -177,6 +177,8 @@ export interface CreateRequest {
   configPath: string;
   /** The default image of a default-image devspace (DevspaceSource `defaultImage`); missing: a configuration devspace. */
   defaultImage?: string;
+  /** The node ID of the repository on GitHub (Devspace.repositoryId, R-DS-012), when the open knows it. */
+  repositoryId?: string;
 }
 
 /** A default image of a request (DevspaceSource `defaultImage`): a valid image reference (parseImageReference), bounded. */
@@ -206,12 +208,13 @@ function volumeNames(value: unknown, what: string): string[] {
  */
 export function checkedCreateRequest(value: unknown): CreateRequest {
   if (!isRecord(value) || !hasOnlyFields(value, CREATE_FIELDS)) throw invalid('devspace');
-  const { id, repository, configPath, defaultImage } = value;
+  const { id, repository, configPath, defaultImage, repositoryId } = value;
   if (!isStorageId(id)) throw invalid('devspace ID');
   if (!isRepositoryName(repository) || !plainText(repository, MAX_REPOSITORY_LENGTH)) throw invalid('repository');
   if (!isConfigPath(configPath)) throw invalid('configuration path');
   if (defaultImage !== undefined && !isDefaultImage(defaultImage)) throw invalid('default image');
-  return { id, repository, configPath, ...(defaultImage !== undefined ? { defaultImage } : {}) };
+  if (repositoryId !== undefined && !isRepositoryNodeId(repositoryId)) throw invalid('repository ID');
+  return { id, repository, configPath, ...(defaultImage !== undefined ? { defaultImage } : {}), ...(repositoryId !== undefined ? { repositoryId } : {}) };
 }
 
 /**
@@ -546,7 +549,7 @@ export function requestOpenRecords(
         liveness,
       });
     },
-    createDevspace: async ({ id, repository, configPath, defaultImage }) => {
+    createDevspace: async ({ id, repository, configPath, defaultImage, repositoryId }) => {
       const now = isoTime(view.clock);
       const source: DevspaceSource = defaultImage !== undefined ? { kind: 'defaultImage', image: defaultImage } : { kind: 'configuration', configPath };
       const name = resourceName(repository, id, sourceSegment(source));
@@ -563,6 +566,7 @@ export function requestOpenRecords(
         busy: { operation: 'create', since: now, pid: view.owner.pid, windowId: view.owner.windowId },
         owner: ownerOf(scope.account),
         ...dockerHostField(scope.dockerHost),
+        ...(repositoryId !== undefined ? { repositoryId } : {}),
       };
       return registry.update((file) => {
         // One devspace per repository, source and account on a Docker host: the one that another window created

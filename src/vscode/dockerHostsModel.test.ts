@@ -515,6 +515,28 @@ describe('the menus of the view (package.json)', () => {
     expect(commandsOf(rows()[7], false, { actions: 'contextMenu' })).toEqual(['devspaces.showResourceReport', 'devspaces.startDockerObject']);
   });
 
+  // R-DS-012: a devspace whose repository is gone, in the simple view, as in the repository view.
+  it('shows the plan of a devspace whose repository is gone, with Keep Devspace or Allow Automatic Removal in its menu', () => {
+    const volume: HostObject = { kind: 'volume', id: 'devspaces-acme-shop', name: 'devspaces-acme-shop', purpose: 'devspace', role: 'workspace', sizeBytes: 2_000_000_000 } as HostObject;
+    const row: DevspaceRow = { hostsNode: 'devspace', host: LIMA_HOST, devspaceId: 'id-1', repository: 'acme/shop', objects: [volume], report: volume };
+    const removable = devspaceRowLook({ ...row, gone: { short: 'removal on 23 Dec', tooltip: ['Gone since 16 Dec 2026.'], flag: 'goneRemovable' } }, 'on');
+    expect(removable.description).toBe('devspace · No container · 2 GB · not on GitHub · removal on 23 Dec');
+    expect(removable.tooltip).toContain('Gone since 16 Dec 2026.');
+    const simple = { actions: 'disabled', view: 'simple' } as ViewSettings;
+    expect(commandsOf(removable.contextValue, false, simple)).toContain('devspaces.keepDevspace');
+    expect(commandsOf(removable.contextValue, false, simple)).not.toContain('devspaces.allowAutomaticRemoval');
+    const kept = devspaceRowLook({ ...row, gone: { short: 'stays: your choice', tooltip: [], flag: 'goneKept' } }, 'off');
+    expect(kept.description).toBe('devspace · No container · 2 GB · not on GitHub · stays: your choice · host access unrestricted');
+    expect(commandsOf(kept.contextValue, false, simple)).toContain('devspaces.allowAutomaticRemoval');
+    expect(commandsOf(kept.contextValue, false, simple)).not.toContain('devspaces.keepDevspace');
+    // The setting ask: only `not on GitHub`, and neither entry.
+    const ask = devspaceRowLook({ ...row, gone: { tooltip: [] } });
+    expect(ask.description).toBe('devspace · No container · 2 GB · not on GitHub');
+    expect(commandsOf(ask.contextValue, false, simple).filter((command) => /keepDevspace|allowAutomaticRemoval/.test(command))).toEqual([]);
+    // Neither entry is a button.
+    expect(commandsOf(removable.contextValue, true, simple)).not.toContain('devspaces.keepDevspace');
+  });
+
   // The setting devspaces.dockerHostsActions (R-ENG-008).
   it('offers no action while the view is read only (Disabled, the default): only the commands that read', () => {
     for (const contextValue of rows()) {

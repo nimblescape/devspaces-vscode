@@ -714,11 +714,12 @@ describe('Controller commands', () => {
     };
     const declared = manifest.contributes.commands.map((command) => command.command).sort();
     expect([...h.commands.keys()].sort()).toEqual(declared);
-    // 57 commands, among them hidden ones: Show Docker Setup (the action Set Up Docker… of an error: it looks for the
+    // 59 commands, among them hidden ones: Show Docker Setup (the action Set Up Docker… of an error: it looks for the
     // CLI, then shows the view), the command of a repository row (a double-click runs Start), Enter on a row (Enter
     // runs Start), the choice of the Docker host (the command of the first row of the view), the button "Remove and
     // Set Up Again" of the error about a damaged disk of the WSL distribution of Devspaces, and the commands of the rows
-    // of the view "Docker Hosts". The last one that was added is Show Files of a volume or image row of the view "Docker
+    // of the view "Docker Hosts". The last ones that were added are Keep Devspace and Allow Automatic Removal of a
+    // devspace whose repository GitHub does not list (R-DS-012), before them Show Files of a volume or image row of the view "Docker
     // Hosts" (R-ENG-008, R-ENG-010), before it Show Log of a container row of the view "Docker Hosts" (R-ENG-008), before it Remove Devspaces from This Computer… of the "…" menu of the repository view (R-GEN-009),
     // before it Open Console of a host row and the gear Docker Hosts Settings… of the
     // view "Docker Hosts" (R-ENG-008), before them Show Report of an object row of the view "Docker
@@ -726,7 +727,7 @@ describe('Controller commands', () => {
     // before them the view itself and the management of the VM of Devspaces in it (R-VM-010). The last one that was removed is "Use as Docker Host" of a host row of the view "Docker Hosts": the
     // Docker host of Devspaces is chosen only in the first row of the repository view (R-ENG-008); before it the
     // installation and the start of Docker Desktop or Docker Engine, and "Use the Local Docker" (R-ENG-001).
-    expect(declared).toHaveLength(57);
+    expect(declared).toHaveLength(59);
     expect(manifest.contributes.commands.map((command) => command.title)).not.toContain('Use the Local Docker');
     expect(manifest.contributes.commands.map((command) => command.title)).not.toContain('Use as Docker Host');
     expect(declared).toEqual(
@@ -1719,6 +1720,53 @@ describe('Keep Running When Closed and Stop When Closed', () => {
       expect.objectContaining({ placeHolder: ControllerTexts.selectDevspaceToKeepRunning }),
     );
     expect((await h.registry.get(ENV_ID))?.keepRunning).toBe(true);
+  });
+});
+
+// R-DS-012: Keep Devspace, Allow Automatic Removal, and the removal of a devspace whose repository is gone.
+describe('Devspaces whose repository is gone', () => {
+  it('Keep Devspace and Allow Automatic Removal write the choice into the registry and render the sidebar', async () => {
+    await h.registry.add(devspace({ repositoryGoneSince: iso(NOW) }));
+    await run('keepDevspace', row('acme/api', devspace()));
+    expect((await h.registry.get(ENV_ID))?.keepWhenRepositoryGone).toBe(true);
+    expect(h.sidebar.render).toHaveBeenCalled();
+    await run('allowAutomaticRemoval', row('acme/api', devspace()));
+    expect(await h.registry.get(ENV_ID)).not.toHaveProperty('keepWhenRepositoryGone');
+    expect(h.service.deleteInWorker).not.toHaveBeenCalled();
+  });
+
+  it('removes a devspace with the code of Delete: its additional volumes, only while it is stopped', async () => {
+    await h.registry.add(devspace({ repositoryGoneSince: iso(NOW), additionalVolumes: ['api-db', 'api-cache'] }));
+    h.service.deleteInWorker.mockImplementation(async (id: string) => void (await h.registry.remove(id)));
+    expect(await h.controller.removeGoneDevspace((await h.registry.get(ENV_ID))!)).toBe(true);
+    expect(h.service.deleteInWorker).toHaveBeenCalledWith(ENV_ID, expect.objectContaining({ additionalVolumesToRemove: ['api-db', 'api-cache'], onlyStopped: true }));
+    // No question.
+    expect(fakeVscode.window.showWarningMessage).not.toHaveBeenCalled();
+  });
+
+  it('removes nothing while another window is connected to it, and says nothing when it is gone already', async () => {
+    await h.registry.add(devspace({ repositoryGoneSince: iso(NOW) }));
+    const entry = (await h.registry.get(ENV_ID))!;
+    otherWindowConnected();
+    expect(await h.controller.removeGoneDevspace(entry)).toBe(false);
+    expect(h.service.deleteInWorker).not.toHaveBeenCalled();
+    h.coordinator.otherActiveWindows.mockResolvedValue([]);
+    await h.registry.remove(ENV_ID);
+    expect(await h.controller.removeGoneDevspace(entry)).toBe(false);
+    expect(h.service.deleteInWorker).not.toHaveBeenCalled();
+  });
+
+  it('removes nothing of a devspace on another Docker host, and logs a refusal of the worker without a message', async () => {
+    await h.registry.add(devspace({ repositoryGoneSince: iso(NOW), dockerHost: 'ssh://elsewhere' }));
+    expect(await h.controller.removeGoneDevspace((await h.registry.get(ENV_ID))!)).toBe(false);
+    expect(h.service.deleteInWorker).not.toHaveBeenCalled();
+
+    await h.registry.remove(ENV_ID);
+    await h.registry.add(devspace({ repositoryGoneSince: iso(NOW) }));
+    h.service.deleteInWorker.mockRejectedValue(new Error('A container of the devspace of acme/api runs; nothing was removed.'));
+    expect(await h.controller.removeGoneDevspace((await h.registry.get(ENV_ID))!)).toBe(false);
+    expect(await h.registry.get(ENV_ID)).toBeDefined();
+    expect(fakeVscode.window.showErrorMessage).not.toHaveBeenCalled();
   });
 });
 
@@ -6860,6 +6908,8 @@ describe('Start in a new window', () => {
       '1_actions@6 devspaces.keepRunning',
       '1_actions@6 devspaces.stopWhenClosed',
       '1_actions@7 devspaces.closeAndKeepRunning',
+      '1_actions@8 devspaces.keepDevspace',
+      '1_actions@8 devspaces.allowAutomaticRemoval',
     ]);
     // The buttons of a row are Start, Stop and the ⋯ submenu. Delete and Rebuild are management actions of the view
     // "Docker Hosts" (R-ENG-008): neither is in a menu of the repository view; the Command Palette keeps them.

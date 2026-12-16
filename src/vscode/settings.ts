@@ -8,7 +8,8 @@ import { errorMessage } from '../core/errors';
 import { HOST_ACCESS_CHECKS_OFF_SETTING, parseHostAccessChecksOff } from '../core/policy/hostAccessChecks';
 import { Actions, Messages } from '../core/messages';
 import type { Logger } from '../core/ports';
-import { DOCKER_HOSTS_ACTIONS, type DockerHostsActions, type DockerHostsViewMode, type ExtensionSettings, type UpdateContainer } from '../core/types';
+import { DOCKER_HOSTS_ACTIONS, type DeletedRepositoriesMode, type DockerHostsActions, type DockerHostsViewMode, type ExtensionSettings, type UpdateContainer } from '../core/types';
+import { DEFAULT_DELETED_REPOSITORIES_DAYS, MAX_DELETED_REPOSITORIES_DAYS, MIN_DELETED_REPOSITORIES_DAYS } from '../core/goneRepositories';
 import { DEFAULT_CACHE_UPDATE_SCHEDULE, normalizeCacheSchedule, parseCacheSchedule } from '../core/remoteMonitor/cacheSettings';
 import { parseImageReference } from '../core/remoteMonitor/protocol';
 import { DEFAULT_VM_CPUS, DEFAULT_VM_MEMORY_GIB, limaResources } from '../core/vm/limaInstance';
@@ -49,6 +50,8 @@ export const DEFAULT_SETTINGS: Readonly<ExtensionSettings> = Object.freeze({
   allowContentReads: false,
   dockerHostsSettingsButton: false,
   dockerHostsConsoleButton: false,
+  deletedRepositories: 'remove',
+  deletedRepositoriesDays: DEFAULT_DELETED_REPOSITORIES_DAYS,
 });
 
 /** The key of the setting that the button "Always Open" of the question of a link turns off. */
@@ -346,7 +349,18 @@ export function normalizeSettings(get: (key: keyof ExtensionSettings) => unknown
     allowContentReads: bool('allowContentReads', DEFAULT_SETTINGS.allowContentReads ?? false),
     dockerHostsSettingsButton: bool('dockerHostsSettingsButton', DEFAULT_SETTINGS.dockerHostsSettingsButton ?? false),
     dockerHostsConsoleButton: bool('dockerHostsConsoleButton', DEFAULT_SETTINGS.dockerHostsConsoleButton ?? false),
+    // One of its three values, else the default `remove` (R-DS-012).
+    deletedRepositories: deletedRepositoriesModeOf(get('deletedRepositories')),
+    // Whole days from 1 to 90, else the default 7: a value outside of the bounds takes the nearest bound.
+    deletedRepositoriesDays: Math.round(
+      number('deletedRepositoriesDays', DEFAULT_DELETED_REPOSITORIES_DAYS, MIN_DELETED_REPOSITORIES_DAYS, MAX_DELETED_REPOSITORIES_DAYS),
+    ),
   };
+}
+
+/** The value of the setting deletedRepositories: `ask` or `keep` as written, anything else the default `remove`. */
+export function deletedRepositoriesModeOf(value: unknown): DeletedRepositoriesMode {
+  return value === 'ask' || value === 'keep' ? value : 'remove';
 }
 
 /** The setting updateContainer: `notify` or `ask` as written, anything else the default `yes`. */

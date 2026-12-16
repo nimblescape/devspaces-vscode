@@ -108,7 +108,7 @@ export function hostOpenRecords(host: HostSide): OpenRecords {
   const { records } = host;
   return {
     createDevspace: async (devspace) => {
-      const entry = await records.createDevspace(devspace.id, devspace.repository, devspace.configPath, undefined, devspace.defaultImage);
+      const entry = await records.createDevspace(devspace.id, devspace.repository, devspace.configPath, undefined, devspace.defaultImage, devspace.repositoryId);
       // The extension answered the devspace of the repository that another window of the account created meanwhile:
       // the open finds it and uses it (openFirst), as when the registry refuses a second one.
       if (entry.id !== devspace.id) throw new Error(`A devspace of ${devspace.repository} of the GitHub account exists already.`);

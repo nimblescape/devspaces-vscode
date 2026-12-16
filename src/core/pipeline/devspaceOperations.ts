@@ -212,7 +212,14 @@ export class DevspaceOperations extends OperationBase {
       try {
         return await this.openThroughWorker(
           target.repository,
-          { target: { ...(target.defaultBranch !== undefined ? { defaultBranch: target.defaultBranch } : {}), configPaths: [...target.configPaths], trusted: target.trusted } },
+          {
+            target: {
+              ...(target.defaultBranch !== undefined ? { defaultBranch: target.defaultBranch } : {}),
+              configPaths: [...target.configPaths],
+              trusted: target.trusted,
+              ...(target.repositoryId !== undefined ? { repositoryId: target.repositoryId } : {}),
+            },
+          },
           options,
         );
       } catch (error) {
@@ -572,7 +579,7 @@ export class DevspaceOperations extends OperationBase {
    * registry has nothing on Docker: only its session files are removed here. A refusal of that pipeline is thrown as a
    * user error (refusalError); a worker that cannot be reached or take the lock is refused as for Stop (workerFlow).
    */
-  async deleteInWorker(devspaceId: string, options: OperationOptions & { additionalVolumesToRemove: readonly string[] }): Promise<void> {
+  async deleteInWorker(devspaceId: string, options: OperationOptions & { additionalVolumesToRemove: readonly string[]; onlyStopped?: boolean }): Promise<void> {
     const devspace = await this.deps.registry.get(devspaceId);
     if (!devspace) {
       await this.removeDevspaceFiles(devspaceId);
@@ -588,6 +595,7 @@ export class DevspaceOperations extends OperationBase {
           owner: this.deps.owner,
           additionalVolumesToRemove: [...options.additionalVolumesToRemove],
           monitorSource,
+          ...(options.onlyStopped === true ? { onlyStopped: true } : {}),
         });
         if (params === undefined) throw new Error(`The Delete of ${devspace.repository} cannot be sent to the worker.`);
         let answer: unknown;

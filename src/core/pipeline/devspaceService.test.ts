@@ -40,6 +40,7 @@ import {
   LABEL_DEFAULT_IMAGE,
   LABEL_OWNER_ID,
   LABEL_REPOSITORY,
+  LABEL_REPOSITORY_ID,
   composeProjectName,
   configurationName,
   devspaceImageName,
@@ -234,6 +235,16 @@ describe('open: first open', () => {
     expect(h.progress.steps).toEqual(['downloadingRepository', 'checkingImage', 'downloadingImage', 'preparing', 'starting']);
     expect(h.progress.details).toEqual([]);
     expect(h.helper.silentlyCreatedVolumes).toEqual([]);
+  });
+
+  // R-DS-012: the node ID of the repository goes into the entry and onto the workspace volume.
+  it('records the node ID of the repository of the target in the entry and as a label of the volume', async () => {
+    h.docker.execHandler = (_container, command) =>
+      command[0] === 'sh' && command[2]?.includes('rev-list') ? { stdout: gitExecOutput('main') } : {};
+    await h.service.open({ ...TARGET, repositoryId: 'R_kgDOabc' }, options());
+    const env = (await h.registry.findForAccount(REPO, ACCOUNT.id))!;
+    expect(env.repositoryId).toBe('R_kgDOabc');
+    expect(h.docker.volumes.get(env.volumeName)).toMatchObject({ [LABEL_REPOSITORY_ID]: 'R_kgDOabc' });
   });
 
   it('asks before the first open of a repository of another owner', async () => {

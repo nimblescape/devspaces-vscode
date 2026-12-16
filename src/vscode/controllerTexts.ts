@@ -308,6 +308,7 @@ export const ControllerTexts = {
   selectDevspaceToKeepRunning: 'Select a devspace to keep running when closed',
   selectDevspaceToStopWhenClosed: 'Select a devspace to stop when closed',
   selectDevspaceToDelete: 'Select a devspace to delete',
+  selectDevspaceToKeep: 'Select a devspace',
   selectDevspaceToRebuild: 'Select a devspace to rebuild',
   selectRepositoryForGitHub: 'Select a repository to show on GitHub',
   /** The Quick Pick of the source of a repository with several sources (sourceChoices), after a pick of the repository. */

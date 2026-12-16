@@ -13,6 +13,7 @@ import { formatChanges, hasChanges, Messages, StateTexts } from '../core/message
 import { DEFAULT_CONFIG_PATH } from '../core/pipeline/recordRules';
 import type { GitChanges } from '../core/pipeline/refreshStates';
 import { keepFlagsOf, keptWhenClosed } from '../core/session/sessionRules';
+import { GoneTexts, formatDay, goneSince, recordedWork, removalPlan, type RemovalPlan, type WorkState } from '../core/goneRepositories';
 import type {
   ContainerState,
   DiscoveryData,
@@ -143,7 +144,19 @@ export interface TreeInput {
    * row (on, the default) or the last one (off).
    */
   settings: Pick<ExtensionSettings, 'owners' | 'includeArchived' | 'includeForks'> &
-    Partial<Pick<ExtensionSettings, 'hostAccessChecksOff' | 'stopOnClose' | 'respectShutdownActionNone' | 'showOnlyDevspaces' | 'defaultImage' | 'startWithDefaultImage'>>;
+    Partial<
+      Pick<
+        ExtensionSettings,
+        | 'hostAccessChecksOff'
+        | 'stopOnClose'
+        | 'respectShutdownActionNone'
+        | 'showOnlyDevspaces'
+        | 'defaultImage'
+        | 'startWithDefaultImage'
+        | 'deletedRepositories'
+        | 'deletedRepositoriesDays'
+      >
+    >;
   /**
    * The entries of the Devspace Registry that the accounts of Devspaces may use (`availableDevspaces`). Devspaces of
    * an account that Devspaces does not use are never passed, so no row, name, or count reveals them.
@@ -201,6 +214,11 @@ export interface TreeInput {
   repositoryLookups?: ReadonlyMap<string, RepositoryInfo | null>;
   /** Formats the time of the last use for the tooltip. Default: the local date and time format. */
   formatTime?: (isoTime: string) => string;
+  /**
+   * Formats a day (ms since 1970) for the rows of devspaces whose repository is gone (R-DS-012): without the year for the
+   * description (`23 Dec`), with it for the tooltip (`23 Dec 2026`). Default: the format of the process (formatDay).
+   */
+  formatDay?: (time: number, withYear: boolean) => string;
 }
 
 /** Actions that a row offers. The flags of `contextValue` are made from these. */
@@ -254,8 +272,23 @@ export interface RepositoryRow {
    * (holdsLocalWork).
    */
   localWork?: true;
+  /**
+   * The counts of work that is not on GitHub that the row shows: of the last read of the running container, or
+   * recorded at its last stop (R-DS-001); absent when none are known.
+   */
+  counts?: GitChanges;
   /** The row has a devspace, and GitHub does not list its repository. */
   notOnGitHub: boolean;
+  /**
+   * The devspace of the row has a repository that a check found gone (R-DS-012): what happens with it (RemovalPlan).
+   * Absent while its repository is not gone.
+   */
+  removal?: RemovalPlan;
+  /**
+   * The texts of `removal` (goneRowTexts): the part of the description after `not on GitHub`, and the lines of the
+   * tooltip; the simple view Docker Hosts shows them too.
+   */
+  gone?: { short?: string; tooltip: string[] };
   /**
    * The switch of the host access checks of the repository (setting devspaces.hostAccessChecksOff): `off` shows the
    * marker `host access unrestricted` and a warning in the tooltip, and offers Turn On Host Access Checks instead of
@@ -557,7 +590,14 @@ export function rowActions(state: DevspaceState | undefined, info: RepositoryInf
  * Keep Running). `severalAccounts`: two or more accounts of Devspaces can access the repository, the flag
  * `canChooseAccount` (Start with Account…) while the row offers Start.
  */
-export function contextValue(actions: RowActions, checks?: HostAccessChecks, kept?: boolean, connectedHere = false, severalAccounts = false): string {
+export function contextValue(
+  actions: RowActions,
+  checks?: HostAccessChecks,
+  kept?: boolean,
+  connectedHere = false,
+  severalAccounts = false,
+  removal?: RemovalPlan,
+): string {
   const flags = ['repository'];
   if (actions.canStart) flags.push('canStart');
   if (actions.canStop) flags.push('canStop');
@@ -569,7 +609,58 @@ export function contextValue(actions: RowActions, checks?: HostAccessChecks, kep
   if (connectedHere) flags.push('canCloseAndKeepRunning');
   // Not `canStart…`: the `when` clauses of Start match /canStart/ without anchors. Only where Start is offered.
   if (severalAccounts && actions.canStart) flags.push('canChooseAccount');
+  const gone = goneFlag(removal);
+  if (gone !== undefined) flags.push(gone);
   return flags.join(';');
+}
+
+/**
+ * The flag of the menus of a devspace whose repository is gone (R-DS-012): `goneKept` (Allow Automatic Removal) after
+ * Keep Devspace, `goneRemovable` (Keep Devspace) while the setting deletedRepositories is `remove`; none otherwise.
+ * Neither contains the names of other flags, which some `when` clauses match without anchors.
+ */
+export function goneFlag(removal: RemovalPlan | undefined): string | undefined {
+  if (removal === undefined || removal.kind === 'notGone' || removal.kind === 'noRemoval') return undefined;
+  return removal.kind === 'kept' ? 'goneKept' : 'goneRemovable';
+}
+
+/**
+ * The work of a devspace that is not on GitHub, for its removal plan (R-DS-012): none with missing files; while its
+ * container runs (or it updates), the counts of the last read of the container (none when not known: the removal waits
+ * for its stop anyway, and counts again then); else the recorded Git state (recordedWork).
+ */
+export function workOfRow(devspace: Devspace, state: DevspaceState | undefined, liveCounts: GitChanges | undefined): WorkState {
+  if (state === 'filesMissing') return 'none';
+  if (containerRuns(state) || state === 'updating') return liveCounts !== undefined && hasChanges(liveCounts) ? 'some' : 'none';
+  return recordedWork(devspace);
+}
+
+/**
+ * The part of the description of a row after `not on GitHub` and the tooltip lines of a devspace whose repository is
+ * gone (R-DS-012), for the repository view and the simple view Docker Hosts. `login`: the owner account.
+ */
+export function goneRowTexts(
+  devspace: Devspace,
+  removal: RemovalPlan,
+  login: string | undefined,
+  format: { day: (time: number, withYear: boolean) => string; time: (isoTime: string) => string },
+): { short?: string; tooltip: string[] } {
+  const since = goneSince(devspace);
+  const tooltip = since !== undefined ? [GoneTexts.goneTooltip(format.time(new Date(since).toISOString()), login)] : [];
+  switch (removal.kind) {
+    case 'removal':
+      return { short: GoneTexts.removalOn(format.day(removal.at, false)), tooltip: [...tooltip, GoneTexts.removalTooltip(format.day(removal.at, true))] };
+    case 'localWork':
+      return { short: GoneTexts.staysLocalWork, tooltip: [...tooltip, GoneTexts.localWorkTooltip] };
+    case 'unknownWork':
+      return { short: GoneTexts.staysUnknownWork, tooltip: [...tooltip, GoneTexts.unknownWorkTooltip] };
+    case 'kept':
+      return { short: GoneTexts.staysKept, tooltip: [...tooltip, GoneTexts.keptTooltip] };
+    case 'noRemoval':
+      return { tooltip: removal.mode === 'ask' ? [...tooltip, GoneTexts.askTooltip] : tooltip };
+    case 'notGone':
+      return { tooltip: [] };
+  }
 }
 
 /** The `contextValue` of a repository node (RepositoryNode): no flag of a row, so no row action applies to it. */
@@ -947,7 +1038,10 @@ function devspaceRow(
   const actions = rowActions(state, info, servicesRunning);
   const liveBranch = containerRuns(state) || state === 'updating' ? input.liveBranches.get(devspace.id) : undefined;
   const branch = nonEmpty(liveBranch) ?? nonEmpty(devspace.gitSummary?.branch ?? undefined);
-  const notOnGitHub = input.signedIn && input.discovery !== undefined && info === undefined && confirmedMissing;
+  // A check found the repository gone (R-DS-012): the row says so also while a repository of its name is listed (a new
+  // repository under the old name), and names what happens with the devspace.
+  const gone = input.signedIn && goneSince(devspace) !== undefined;
+  const notOnGitHub = (input.signedIn && input.discovery !== undefined && info === undefined && confirmedMissing) || gone;
   // The change counts (R-DS-001): while the dev container runs, the ones that the last refresh read from it (the
   // recorded ones are outdated then); while it does not run, the ones recorded at its last stop (or close, switch,
   // open). With a missing volume the changes are gone. None while the state is unknown (the volume may be gone).
@@ -959,6 +1053,8 @@ function devspaceRow(
   const formatTime = input.formatTime ?? defaultFormatTime;
   // A recorded count says when it was counted; a count of the last refresh is the one of now.
   const countedAt = recorded !== undefined && timeValue(recorded.recordedAt) > 0 ? formatTime(recorded.recordedAt) : undefined;
+  // What happens with a devspace whose repository is gone (R-DS-012); while the state is unknown, its recorded work.
+  const removal = gone ? removalPlan(devspace, input.settings, unknown !== undefined ? recordedWork(devspace) : workOfRow(devspace, state, input.liveChanges?.get(devspace.id))) : undefined;
 
   // After a rename or transfer on GitHub the row shows the current name, while the pipeline reads the switch under the
   // registry name: the row shows the state of the switch under that name, as the pipeline applies it.
@@ -990,7 +1086,14 @@ function devspaceRow(
     unknown !== undefined
       ? [`${StateTexts.unknown} (${TreeTexts.unknownShort(engine, unknown.reason)})`, keptAny ? StateTexts.kept : undefined].filter(isText).join(' · ')
       : rowStateText(state, keptAny);
-  const right = [shownState, services, changes, notOnGitHub ? StateTexts.notOnGitHub : undefined, unrestricted].filter(isText).join(' · ');
+  const goneTexts =
+    removal !== undefined
+      ? goneRowTexts(devspace, removal, ownerLogin, {
+          day: input.formatDay ?? ((time, withYear) => formatDay(time, undefined, withYear)),
+          time: formatTime,
+        })
+      : undefined;
+  const right = [shownState, services, changes, notOnGitHub ? StateTexts.notOnGitHub : undefined, goneTexts?.short, unrestricted].filter(isText).join(' · ');
   const description = [left, right].filter(isText).join('   ');
 
   const tooltip = [
@@ -1010,7 +1113,7 @@ function devspaceRow(
     ownerLogin !== undefined ? TreeTexts.account(ownerLogin, permissionText(info?.access?.find((access) => access.account.id === devspace.owner.id)?.permission)) : undefined,
     branch !== undefined ? TreeTexts.branch(branch) : undefined,
     timeValue(devspace.lastUsedAt) > 0 ? TreeTexts.lastUsed(formatTime(devspace.lastUsedAt)) : undefined,
-    notOnGitHub ? TreeTexts.notListedOnGitHub : undefined,
+    ...(goneTexts !== undefined && goneTexts.tooltip.length > 0 ? goneTexts.tooltip : [notOnGitHub ? TreeTexts.notListedOnGitHub : undefined]),
     info?.isArchived ? TreeTexts.archived : undefined,
     checks === 'off' ? Messages.hostAccessUnrestrictedTooltip : undefined,
   ]
@@ -1032,7 +1135,10 @@ function devspaceRow(
     ...(servicesRunning ? { servicesRunning: true as const } : {}),
     branch,
     ...(localWork ? { localWork: true as const } : {}),
+    ...(counts !== undefined ? { counts } : {}),
     notOnGitHub,
+    ...(removal !== undefined ? { removal } : {}),
+    ...(goneTexts !== undefined ? { gone: goneTexts } : {}),
     hostAccessChecks: checks,
     actions,
     label: child ? sourceLabel(source) : name,
@@ -1040,7 +1146,7 @@ function devspaceRow(
     tooltip,
     // While a setting keeps it running, the row offers neither Keep Running When Closed nor Close and Keep Running
     // (both would change nothing).
-    contextValue: contextValue(actions, checks, keptBySettings ? undefined : kept, state === 'connected' && !keptBySettings, candidatesOf(info, input).length > 1),
+    contextValue: contextValue(actions, checks, keptBySettings ? undefined : kept, state === 'connected' && !keptBySettings, candidatesOf(info, input).length > 1, removal),
   };
 }
 
