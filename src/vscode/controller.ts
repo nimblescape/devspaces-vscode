@@ -1484,6 +1484,13 @@ export class Controller implements vscode.Disposable {
               this.logger.info(`The devspace of ${repository} is not removed: the setting deletedRepositories is no longer remove.`);
               return;
             }
+            // The engine still runs now, read as the sidebar reads it (refreshStates): never by starting a VM that was
+            // stopped meanwhile, nor on a Docker host that cannot be read. Then the worker starts nothing either.
+            const states = await this.deps.service.refreshStates(new Set());
+            if (states.runtime === undefined || states.notRead === true) {
+              this.logger.info(`The devspace of ${repository} is not removed now: the Docker engine does not run, or its states could not be read. Devspaces does not start it for this.`);
+              return;
+            }
             await runWithProgress({
               title: GoneTexts.removing(repository),
               repository,

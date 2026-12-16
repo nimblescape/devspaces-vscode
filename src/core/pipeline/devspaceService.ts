@@ -6806,7 +6806,13 @@ export class DevspaceService extends OperationBase {
     options: OperationOptions & { additionalVolumesToRemove: readonly string[]; onlyStopped?: boolean },
   ): Promise<void> {
     const { docker } = this.deps;
-    await this.startDocker(options.signal);
+    // The automatic removal of a devspace whose repository is gone (R-DS-012) never starts Docker: an engine that does
+    // not run keeps everything.
+    if (options.onlyStopped === true) {
+      if (!(await docker.isRunning(options.signal))) throw new Error(`Docker does not run; the devspace of ${devspace.repository} was not removed, and Docker was not started for it.`);
+    } else {
+      await this.startDocker(options.signal);
+    }
     this.throwIfCancelled(options.signal);
     this.logger.info(`Deleting the devspace of ${devspace.repository} (${devspace.id}).`);
     // The wait for the operation of another window and the mark in one (markBusyWaiting).

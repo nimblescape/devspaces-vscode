@@ -213,6 +213,8 @@ interface Harness {
     windowStateInWorker: ReturnType<typeof vi.fn<(devspace: Devspace, containerName: string, options?: { branch?: boolean; signal?: AbortSignal }) => Promise<WindowStateValue | undefined>>>;
     // The restore runs in the worker (reconcileInWorker).
     reconcileInWorker: ReturnType<typeof vi.fn<(options: { passive: boolean; mayStart?: boolean }) => Promise<number>>>;
+    /** The read of the states (DevspaceOperations.refreshStates), here only whether the engine answered. */
+    refreshStates: ReturnType<typeof vi.fn<(branchIds: ReadonlySet<string>) => Promise<{ runtime: Map<string, unknown> | undefined; branches: Map<string, string>; notRead?: true }>>>;
     /** The token removal, sent by the operations of the window over `flow`. */
     removeTokenInWorker: ReturnType<typeof vi.fn<(devspaceId: string, containerName: string) => Promise<TokenRemoveValue>>>;
     // The three reads of this fake service are its own fixtures (the tests of the dialogs of Delete give each list),
@@ -379,6 +381,8 @@ function createHarness(
       }
     }),
     reconcileInWorker: vi.fn(async (_options: { passive: boolean; mayStart?: boolean }) => 0),
+    // The read of the states (DevspaceOperations.refreshStates): by default, the engine answers.
+    refreshStates: vi.fn(async (_branchIds: ReadonlySet<string>): Promise<{ runtime: Map<string, unknown> | undefined; branches: Map<string, string>; notRead?: true }> => ({ runtime: new Map(), branches: new Map() })),
     // By default, Delete could remove every recorded volume (their labels make them the devspace's own).
     removableAdditionalVolumes: vi.fn(async (id: string) => (await registry.get(id))?.additionalVolumes ?? []),
     // No volumes of a Docker Compose project, unless a test gives them.
@@ -1776,6 +1780,16 @@ describe('Devspaces whose repository is gone', () => {
     expect(h.service.deleteInWorker).not.toHaveBeenCalled();
     // No message: the automatic removal only logs.
     expect(fakeVscode.window.showErrorMessage).not.toHaveBeenCalled();
+  });
+
+  it('removes nothing when the engine no longer runs or cannot be read now, and starts nothing for it', async () => {
+    await h.registry.add(devspace({ repositoryGoneSince: iso(NOW) }));
+    for (const answer of [{ runtime: undefined, branches: new Map<string, string>() }, { runtime: new Map(), branches: new Map<string, string>(), notRead: true as const }]) {
+      h.service.refreshStates.mockResolvedValueOnce(answer);
+      expect(await h.controller.removeGoneDevspace((await h.registry.get(ENV_ID))!)).toBe(false);
+    }
+    expect(h.service.deleteInWorker).not.toHaveBeenCalled();
+    expect(h.logger.info).toHaveBeenCalledWith('The devspace of acme/api is not removed now: the Docker engine does not run, or its states could not be read. Devspaces does not start it for this.');
   });
 
   it('removes nothing when the setting no longer says remove', async () => {

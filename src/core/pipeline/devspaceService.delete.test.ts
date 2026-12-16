@@ -273,6 +273,18 @@ describe('Delete with onlyStopped', () => {
     h.cleanup();
   });
 
+  it('never starts Docker: when it does not run, nothing is removed', async () => {
+    const h = createHarness();
+    const env = await seedDevspace(h, { container: 'stopped', extra: GONE });
+    h.docker.running = false;
+    const error = await caught(h.service.delete(ENV_ID, { progress: h.progress, additionalVolumesToRemove: [], onlyStopped: true }));
+    expect((error as Error).message).toBe(`Docker does not run; the devspace of ${REPO} was not removed, and Docker was not started for it.`);
+    expect(h.docker.running).toBe(false);
+    expect(await h.registry.get(ENV_ID)).toBeDefined();
+    expect(h.docker.volumes.has(env.volumeName)).toBe(true);
+    h.cleanup();
+  });
+
   it('without onlyStopped, Delete removes a running devspace as before', async () => {
     const h = createHarness();
     await seedDevspace(h, { container: 'running' });
