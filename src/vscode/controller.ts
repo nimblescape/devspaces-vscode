@@ -1523,13 +1523,17 @@ export class Controller implements vscode.Disposable {
         // The check of Delete and its questions run in the worker of the Docker host (deleteCheck.ts: the Git state,
         // the data of services, the volumes that Delete may remove); the coordination of the windows below stays here.
         const otherWindow = await this.connectedInOtherWindow(devspace.id);
+        const recordedBefore = (await this.deps.registry.get(devspace.id))?.gitSummary?.recordedAt;
         const decision = await runWithProgress({
           title: ControllerTexts.checkingChanges(repository),
           cancellable: true,
           task: (progress, signal) => this.deps.service.deleteCheckInWorker(devspace.id, { progress, signal, repository, otherWindow }),
         });
         if (decision.decision === 'open') openInstead = true;
-        if (decision.decision !== 'delete') return;
+        if (decision.decision !== 'delete') {
+          await this.markUsedAfterCheck(devspace.id, recordedBefore);
+          return;
+        }
         const additionalVolumesToRemove = decision.additionalVolumesToRemove;
         // Delete is possible in every state; during an operation of another window it runs afterwards.
         if (!(await this.waitForOtherWindowOperation(repository, devspace.id))) return;
@@ -1557,6 +1561,24 @@ export class Controller implements vscode.Disposable {
       if (fresh) {
         await this.startTarget(this.devspaceTarget(fresh));
       }
+    }
+  }
+
+  /**
+   * After a check of Delete that deleted nothing: when the check recorded the Git state of the running dev container
+   * (its `recordedAt` is not `recordedBefore`), the devspace stays in use after that record. So it is marked as seen in
+   * use after it (DevspaceRegistry.markSeenInUse), and the record does not count as the state after its last use
+   * (recordedWork): the automatic removal of a devspace whose repository is gone (R-DS-012) waits for the record of its
+   * next release or stop. A failure is logged.
+   */
+  private async markUsedAfterCheck(devspaceId: string, recordedBefore: string | undefined): Promise<void> {
+    try {
+      const recordedAt = (await this.deps.registry.get(devspaceId))?.gitSummary?.recordedAt;
+      const recorded = recordedAt === undefined ? Number.NaN : Date.parse(recordedAt);
+      if (recordedAt === recordedBefore || !Number.isFinite(recorded)) return;
+      await this.deps.registry.markSeenInUse(devspaceId, new Date(Math.max(this.clock.now(), recorded + 1)).toISOString());
+    } catch (error) {
+      this.logger.info(`The use of the devspace after the check of Delete could not be recorded: ${errorMessage(error)}`);
     }
   }
 

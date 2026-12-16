@@ -542,9 +542,12 @@ describe('preview job (worker thread)', () => {
     const messages: PreviewJobMessage[] = [];
     const entries = [entry('^x-'), entry('('), entry(EXAMPLE)];
     const input = cloneableInput(
-      input_({ discovery: discovery([repo('school/2025-3bWI-SWP-module-oop-student-c')]), formatTime: () => 'never cloned' }),
+      input_({ discovery: discovery([repo('school/2025-3bWI-SWP-module-oop-student-c')]), formatTime: () => 'never cloned', formatDay: () => '23 Dec' }),
     );
     expect(input && 'formatTime' in input).toBe(false);
+    expect(input && 'formatDay' in input).toBe(false);
+    // The input can be sent to the worker thread (structured clone).
+    expect(() => structuredClone(input)).not.toThrow();
     runPreviewJob({ id: 7, entries, testName: 'school/2026-3cWI-SWP-module-oop-Student-A81', input }, (message) => messages.push(message));
     expect(messages.map((message) => [message.type, message.type === 'probe' ? message.entryIndex : undefined])).toEqual([
       ['probe', 0],

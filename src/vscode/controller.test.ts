@@ -35,7 +35,7 @@ import { PENDING_MAX_AGE_MS } from '../core/busy';
 import { availableDevspaces } from '../core/ownership';
 import { LIMA_HOST, WSL_HOST, dockerTargetOf, remoteDockerTarget, type DockerTarget } from '../core/docker/dockerHost';
 import { DockerTargets, NO_DOCKER_HOST_TARGET, operationDockerTarget, runWithDockerTarget } from '../core/docker/dockerTargets';
-import { GoneActions } from '../core/goneRepositories';
+import { GoneActions, recordedWork } from '../core/goneRepositories';
 import { silentLogger } from '../core/ports';
 import type { AccountListing, Devspace, DevspaceSource, DiscoveryData, ExtensionSettings, GitHubAccount, GitSummary, RepositoryInfo, VmForFlowResult, WindowStatus } from '../core/types';
 import { GITHUB_ENTERPRISE_CONTEXT_KEY, SIGNED_IN_CONTEXT_KEY } from './auth';
@@ -1837,6 +1837,28 @@ describe('Delete', () => {
       Actions.deleteAnyway,
     ]);
     expect(h.service.deleteInWorker).toHaveBeenCalledWith(ENV_ID, expect.anything());
+  });
+
+  // R-DS-012: a Git state that the check recorded in the running container is not the state after the last use.
+  it('a check that recorded the Git state and deleted nothing marks the devspace as used after the record', async () => {
+    await h.registry.add(devspace({ lastSeenInUseAt: iso(NOW - 60_000) }));
+    const recordedAt = iso(NOW);
+    h.service.deleteCheckInWorker.mockImplementationOnce(async (id: string) => {
+      await h.registry.updateDevspace(id, (entry) => {
+        entry.gitSummary = { branch: 'main', uncommittedFiles: 0, unpushedCommits: 0, stashes: 0, recordedAt };
+      });
+      return { decision: 'cancel' };
+    });
+    await run('delete', row('acme/api', devspace()));
+    const after = (await h.registry.get(ENV_ID))!;
+    expect(Date.parse(after.lastSeenInUseAt!)).toBeGreaterThan(Date.parse(recordedAt));
+    expect(recordedWork(after)).toBe('unknown');
+    // Without a new record, the last use stays.
+    const seen = after.lastSeenInUseAt;
+    h.clock.now = () => NOW + 60_000;
+    h.service.deleteCheckInWorker.mockResolvedValueOnce({ decision: 'cancel' });
+    await run('delete', row('acme/api', devspace()));
+    expect((await h.registry.get(ENV_ID))?.lastSeenInUseAt).toBe(seen);
   });
 
   it('with nothing recorded, the plain confirmation follows and Delete deletes', async () => {

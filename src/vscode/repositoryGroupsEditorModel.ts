@@ -537,12 +537,12 @@ export interface PreviewRun {
 }
 
 /**
- * The input of the sidebar for a worker message: without `formatTime` and `groupMatch`, which a structured clone cannot
- * copy.
+ * The input of the sidebar for a worker message: without `formatTime`, `formatDay` and `groupMatch`, which a structured
+ * clone cannot copy (functions).
  */
 export function cloneableInput(input: TreeInput | undefined): TreeInput | undefined {
   if (!input) return undefined;
-  const { formatTime: _formatTime, groupMatch: _groupMatch, ...rest } = input;
+  const { formatTime: _formatTime, formatDay: _formatDay, groupMatch: _groupMatch, ...rest } = input;
   return rest;
 }
 
