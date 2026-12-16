@@ -227,6 +227,18 @@ describe('applyRepositoryAnswers', () => {
     expect(applyRepositoryAnswers(entries, answers, '2026-12-22T08:00:00.000Z', { deletedRepositoriesDays: 3 }, none)).toEqual({ first: [], announced: [] });
   });
 
+  it('keeps the days with a refresh interval of the list that is longer than the days', () => {
+    // 1 day, and a check every 2 days (refreshIntervalMinutes 2880): the days still count, and the day has come.
+    const settings = { deletedRepositoriesDays: 1, refreshIntervalMinutes: 2880 };
+    const entries = [devspace({ id: 'a', repositoryGoneSince: NOW, repositoryRemovalFrom: NOW, repositoryRemovalDays: 1, repositoryGoneCheckedAt: NOW })];
+    const answers = new Map<string, RepositoryAnswer>([['a', { kind: 'gone' }]]);
+    const next = '2026-12-18T08:00:00.000Z';
+    expect(applyRepositoryAnswers(entries, answers, next, settings, none)).toEqual({ first: [], announced: [] });
+    expect(removalPlan(entries[0], settings, 'none', Date.parse(next))).toEqual({ kind: 'removal', at: Date.parse('2026-12-17T08:00:00.000Z') });
+    // Longer than twice the interval: the days count again.
+    expect(applyRepositoryAnswers(entries, answers, '2026-12-22T08:00:01.000Z', settings, none)).toEqual({ first: [], announced: ['a'] });
+  });
+
   it('removes the record and Keep Devspace at an answer "found", and takes its ID', () => {
     const entries = [
       devspace({ id: 'a', repositoryGoneSince: NOW, repositoryGoneCheckedAt: NOW, repositoryRemovalFrom: NOW, repositoryRemovalDays: 7, keepWhenRepositoryGone: true, repositoryId: 'R_old' }),

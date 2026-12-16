@@ -35,7 +35,7 @@ import { showRepositoryGroupsWarning } from './settings';
 import type { SessionCoordinator } from './sessionCoordinator';
 import { dockerStoppedRuntime, devspaceIdsOf, liveBusyDevspaceIds } from './sidebarData';
 import { CoalescingTask, mapLimit } from './tasks';
-import { findRepositoryInfo, listedRepositories, ownerTrust, pickerRepositories, repositoriesToLookUp, repositoryAnswerOf, repositoryKey } from './targets';
+import { findRepositoryInfo, listedRepositories, ownerTrust, pickerRepositories, repositoriesToLookUp, nameOnGitHub, repositoryAnswerOf, repositoryKey } from './targets';
 import { buildTreeModel, repositoryEntriesOf, type DevspaceRuntime, type OwnerGroup, type StatesUnknown, type TreeInput } from './treeModel';
 import { REPOSITORIES_VIEW_ID, type RepositoriesTreeProvider } from './treeView';
 
@@ -670,8 +670,9 @@ export class Sidebar implements vscode.Disposable {
       if (running || (dockerHost !== '' && states.distributionStopped !== true)) unread = { dockerHost, reachable: running };
     }
     this.runtime = runtime;
-    // The engine answered this read (R-DS-012: an automatic removal needs it, and never starts the engine).
-    this.engineAnswered = states.runtime !== undefined;
+    // The engine answered this read (R-DS-012: an automatic removal needs it, and never starts the engine); not when
+    // Docker was not asked (a Docker host that cannot be read now), whose empty runtime shows every devspace stopped.
+    this.engineAnswered = states.runtime !== undefined && states.notRead !== true;
     this.statesUnread = unread;
     this.liveBranches = states.branches;
     this.liveChanges = states.changes ?? new Map();
@@ -961,6 +962,13 @@ export class Sidebar implements vscode.Disposable {
           );
           for (const devspace of byId) {
             const repository = found.get(devspace.repositoryId as string);
+            if (repository === null && nameOnGitHub(devspace.repository, listed, lookups)) {
+              // Its repository is gone, but GitHub lists one of its name (deleted and created again, or another one):
+              // the devspace may be used with it, so it does not count as gone while that name exists.
+              this.deps.logger.info(`GitHub no longer returns the repository of the devspace of ${devspace.repository} by its ID, but lists a repository of that name: the devspace does not count as gone.`);
+              answers.set(devspace.id, { kind: 'unknown' });
+              continue;
+            }
             answers.set(devspace.id, repository === undefined ? { kind: 'unknown' } : repository === null ? { kind: 'gone' } : { kind: 'found', id: repository.id });
           }
         } catch (error) {

@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUSY_MARK_MAX_AGE_MS } from '../busy';
 import { devContainersSettings } from '../devContainers';
 import { RemovedEngineError } from '../docker/engineRemoval';
+import { NO_DOCKER_HOST_TARGET } from '../docker/dockerTargets';
 import { CommandError, UserFacingError } from '../errors';
 import { GIT_BRANCH_SCRIPT, OWNERSHIP_FIX_SCRIPT } from '../git/gitSummary';
 import { HOME_GIT_CONFIG_SCRIPT } from '../helper/containerGit';
@@ -4278,6 +4279,17 @@ describe('refreshStates', () => {
     expect(await h.operations.refreshStates(new Set([ENV_ID]))).toEqual({ runtime: new Map(), branches: new Map(), changes: new Map() });
     expect(dockerRunning).toHaveBeenCalledTimes(1);
     expect(workerRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  // R-DS-012: an automatic removal must not take the empty answer of a Docker host that was not read for "stopped".
+  it('says that Docker was not asked when the Docker host of Devspaces cannot be read', async () => {
+    const workerRefresh = vi.fn(async (): Promise<DevspaceStates> => ({ runtime: new Map(), branches: new Map(), changes: new Map() }));
+    const dockerRunning = vi.fn(async () => true);
+    h = recreate({ workerRefresh, dockerRunning, dockerTarget: async () => NO_DOCKER_HOST_TARGET });
+    await seedTwo(h);
+    expect(await h.operations.refreshStates(new Set([ENV_ID]))).toEqual({ runtime: new Map(), branches: new Map(), notRead: true });
+    expect(dockerRunning).not.toHaveBeenCalled();
+    expect(workerRefresh).not.toHaveBeenCalled();
   });
 
   it('does not ask the worker when Docker does not run', async () => {

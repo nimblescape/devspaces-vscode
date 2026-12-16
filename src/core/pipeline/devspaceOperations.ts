@@ -649,10 +649,12 @@ export class DevspaceOperations extends OperationBase {
     engineRemoved?: true;
     dockerStopped?: true;
     distributionStopped?: true;
+    /** Docker was not asked (a Docker host that cannot be read now): the empty `runtime` says nothing about it. */
+    notRead?: true;
   }> {
     try {
       const readable = await this.readableDockerHost();
-      if (readable === undefined) return { runtime: new Map(), branches: new Map() };
+      if (readable === undefined) return { runtime: new Map(), branches: new Map(), notRead: true };
       // Only the devspaces of the current Docker host; the others are hidden.
       const devspaces: StateDevspace[] = devspacesOfHost(await this.deps.registry.list(), readable).map((env) => ({
         id: env.id,

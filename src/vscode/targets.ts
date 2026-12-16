@@ -174,7 +174,8 @@ export function repositoriesToLookUp(
  * `askById` when the check asks GitHub for its node ID:
  * - a devspace with a node ID: `found` when the merged list (`listed`: of all accounts, so also when another account
  *   sees the repository) has a repository of that ID; else `askById`, also when the list has a repository of its name
- *   with another ID (a new repository under the old name);
+ *   with another ID (a new repository under the old name; when GitHub then answers NOT_FOUND for the ID, that name
+ *   keeps the devspace from counting as gone, nameOnGitHub);
  * - a devspace without one (of an earlier version): `found`, with the ID that GitHub gave, when the list has a
  *   repository of its name or the lookup by name (`lookups`, lookUpUnlisted) found one; `gone` when the lookup by name
  *   found it with no owner account (`null`) and GitHub answered NOT_FOUND (`notFound`); else `unknown` (not asked, a
@@ -198,6 +199,16 @@ export function repositoryAnswerOf(
   // Missing for its account: gone only when GitHub answered NOT_FOUND, not when it refused the access (SAML).
   if (lookup === null) return notFound.has(key) ? { kind: 'gone' } : { kind: 'unknown' };
   return lookup !== undefined ? found(lookup) : { kind: 'unknown' };
+}
+
+/**
+ * GitHub lists a repository of the name `repository` (ignoring case): in the merged list (`listed`), or found by the
+ * lookup by name (`lookups`). For a devspace whose repository GitHub no longer returns by its ID (R-DS-012): a
+ * repository of the same name (deleted and created again) keeps the devspace from counting as gone.
+ */
+export function nameOnGitHub(repository: string, listed: readonly RepositoryInfo[], lookups: ReadonlyMap<string, RepositoryInfo | null>): boolean {
+  const key = repositoryKey(repository);
+  return listed.some((info) => repositoryKey(info.nameWithOwner) === key) || (lookups.get(key) ?? null) !== null;
 }
 
 export interface SourceChoice {
