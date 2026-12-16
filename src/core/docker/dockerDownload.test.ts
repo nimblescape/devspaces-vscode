@@ -339,6 +339,13 @@ describe('downloadFile with resume after a cut', () => {
     ]);
   });
 
+  it('continues a body without Content-Length that ends before the pinned size', async () => {
+    const { get, requests } = server((n) => (n === 0 ? respond(200, FILE.subarray(0, 7).toString()) : partial(7)));
+    await downloadFile({ ...base, target, get, resume: { waitMs: 1 } });
+    expect(fs.readFileSync(target)).toEqual(FILE);
+    expect(requests.at(-1)).toEqual({ url: STORAGE, headers: { Range: 'bytes=7-' } });
+  });
+
   it('starts again at the first byte when the server answers a Range request with the whole file', async () => {
     const { get } = server((n) => (n === 0 ? respond(200, cutBody(FILE.subarray(0, 6)), { 'content-length': '10' }) : respond(200, FILE.toString(), { 'content-length': '10' })));
     const notices: string[] = [];

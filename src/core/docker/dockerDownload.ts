@@ -128,7 +128,7 @@ const MAX_WAIT_FACTOR = 16;
 interface Received {
   bytes: number;
   hash: crypto.Hash;
-  /** The size of the whole file, from Content-Length or Content-Range; undefined while not known. */
+  /** The size of the whole file, from the pin, Content-Length or Content-Range; undefined while not known. */
   total: number | undefined;
   /** The write to the file that has not ended yet. */
   writing: Promise<void> | undefined;
@@ -181,7 +181,9 @@ export async function downloadFile(options: DownloadOptions): Promise<void> {
   // flow before it is read.
   await fs.promises.rm(partial, { force: true });
   const handle = await fs.promises.open(partial, 'wx');
-  const received: Received = { bytes: 0, hash: crypto.createHash('sha256'), total: undefined, writing: undefined };
+  // The pinned size counts as the size of the file from the start, so that a body without Content-Length that ends early
+  // is a cut too.
+  const received: Received = { bytes: 0, hash: crypto.createHash('sha256'), total: expected?.size, writing: undefined };
   let closed = false;
   try {
     let headers = options.headers;
