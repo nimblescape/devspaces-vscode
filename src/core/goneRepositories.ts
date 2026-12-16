@@ -130,6 +130,20 @@ export function removalPlan(
 }
 
 /**
+ * Why the automatic removal must not remove `devspace` now, checked again in the worker under the lock of the devspace
+ * (Delete with onlyStopped), with the entry as it is then: Keep Devspace (also chosen in another window meanwhile), a
+ * repository that GitHub lists again, or a Git state that counts work that is not on GitHub or is not known (a new use,
+ * a new record). `hasFiles`: the workspace volume of the devspace exists; a devspace whose files are missing holds no
+ * work. Undefined when it may remove the devspace.
+ */
+export function automaticRemovalRefusal(devspace: Devspace, hasFiles: boolean): string | undefined {
+  if (devspace.keepWhenRepositoryGone === true) return 'Keep Devspace was chosen for it';
+  if (goneSince(devspace) === undefined) return 'GitHub lists its repository again';
+  if (hasFiles && recordedWork(devspace) !== 'none') return 'its Git state counts work that is not on GitHub, or is not known';
+  return undefined;
+}
+
+/**
  * Applies the answers of one check (devspace ID → RepositoryAnswer) at the time `now` (ISO) to the entries, in place
  * (in a registry update):
  * - `found`: the node ID of the answer becomes the ID of the entry (a devspace of an earlier version gets it; an ID of

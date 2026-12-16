@@ -1461,8 +1461,15 @@ export class Controller implements vscode.Disposable {
               return;
             }
             if ((await this.otherWindowRemoval(target.host)) !== undefined) return;
-            if ((await this.otherWindowMark(devspace.id)) !== undefined || this.isAttachedHere(devspace) || (await this.connectedInOtherWindow(devspace.id))) {
-              this.logger.info(`The devspace of ${repository} is not removed now: a window uses it, or works on it.`);
+            // Also a window that is opening it (its fresh pending connection file, before its busy mark); when the files
+            // of the windows cannot be read, connectingDevspaces throws, and nothing is removed.
+            if (
+              (await this.otherWindowMark(devspace.id)) !== undefined ||
+              this.isAttachedHere(devspace) ||
+              (await this.connectedInOtherWindow(devspace.id)) ||
+              (await this.connectingDevspaces()).has(devspace.id)
+            ) {
+              this.logger.info(`The devspace of ${repository} is not removed now: a window uses it, opens it, or works on it.`);
               return;
             }
             // Another window may have removed it while this one waited for the gate: then this window says nothing.

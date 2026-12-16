@@ -190,9 +190,15 @@ describe('deleteInWorker', () => {
 // The automatic removal of a devspace whose repository is gone (R-DS-012): only a stopped devspace, checked under the
 // lock of the devspace.
 describe('Delete with onlyStopped', () => {
+  // A devspace whose repository is gone, with a clean Git state recorded at its last use.
+  const GONE: Partial<Devspace> = {
+    repositoryGoneSince: '2026-12-01T08:00:00.000Z',
+    gitSummary: { branch: 'main', uncommittedFiles: 0, unpushedCommits: 0, stashes: 0, recordedAt: '2026-09-20T10:00:00.000Z' },
+  };
+
   it('removes a stopped devspace with its volumes', async () => {
     const h = createHarness();
-    await seedDevspace(h, { container: 'stopped' });
+    await seedDevspace(h, { container: 'stopped', extra: GONE });
     await h.service.delete(ENV_ID, { progress: h.progress, additionalVolumesToRemove: [], onlyStopped: true });
     expect(await h.registry.get(ENV_ID)).toBeUndefined();
     expect(h.docker.containers.size).toBe(0);
@@ -202,7 +208,7 @@ describe('Delete with onlyStopped', () => {
   it('removes nothing while the dev container or another container of the devspace runs', async () => {
     for (const running of ['dev', 'service'] as const) {
       const h = createHarness();
-      const env = await seedDevspace(h, { container: running === 'dev' ? 'running' : 'stopped' });
+      const env = await seedDevspace(h, { container: running === 'dev' ? 'running' : 'stopped', extra: GONE });
       if (running === 'service') h.docker.addContainer({ devspaceId: ENV_ID, name: `${env.containerName}-db`, state: 'running', image: BASE_IMAGE });
       const error = await caught(h.service.delete(ENV_ID, { progress: h.progress, additionalVolumesToRemove: [], onlyStopped: true }));
       expect((error as Error).message, running).toBe(`A container of the devspace of ${REPO} runs; nothing was removed.`);
@@ -216,7 +222,7 @@ describe('Delete with onlyStopped', () => {
   it('removes nothing while a container of its Docker Compose project runs without the ID label, or a list fails', async () => {
     for (const fault of ['compose', 'composeList', 'devContainer'] as const) {
       const h = createHarness();
-      const env = await seedDevspace(h, { container: 'stopped' });
+      const env = await seedDevspace(h, { container: 'stopped', extra: GONE });
       if (fault === 'compose') {
         h.docker.listProjectContainers = async () => [{ id: 'db-1', name: 'acme-db-1', state: 'running', rawState: 'running', labels: {}, image: BASE_IMAGE }];
       } else if (fault === 'composeList') {
@@ -234,6 +240,32 @@ describe('Delete with onlyStopped', () => {
       expect(h.docker.volumes.has(env.volumeName), fault).toBe(true);
       h.cleanup();
     }
+  });
+
+  it('removes nothing after Keep Devspace, an answer "found", or with work that the entry records now (under the lock)', async () => {
+    for (const [name, extra] of [
+      ['kept', { ...GONE, keepWhenRepositoryGone: true }],
+      ['found', { ...GONE, repositoryGoneSince: undefined }],
+      ['work', { ...GONE, gitSummary: { ...GONE.gitSummary!, unpushedCommits: 1 } }],
+      ['unknown', { ...GONE, lastSeenInUseAt: '2026-09-21T10:00:00.000Z' }],
+    ] as const) {
+      const h = createHarness();
+      const env = await seedDevspace(h, { container: 'stopped', extra });
+      const error = await caught(h.service.delete(ENV_ID, { progress: h.progress, additionalVolumesToRemove: [], onlyStopped: true }));
+      expect((error as Error).message, name).toMatch(/^The devspace of acme\/api is not removed by itself: .*; nothing was removed\.$/);
+      expect(await h.registry.get(ENV_ID), name).toBeDefined();
+      expect(h.docker.volumes.has(env.volumeName), name).toBe(true);
+      expect(h.docker.containers.size, name).toBe(1);
+      h.cleanup();
+    }
+  });
+
+  it('removes a devspace whose files are missing also with a recorded work', async () => {
+    const h = createHarness();
+    await seedDevspace(h, { container: null, volume: false, extra: { ...GONE, gitSummary: { ...GONE.gitSummary!, uncommittedFiles: 2 } } });
+    await h.service.delete(ENV_ID, { progress: h.progress, additionalVolumesToRemove: [], onlyStopped: true });
+    expect(await h.registry.get(ENV_ID)).toBeUndefined();
+    h.cleanup();
   });
 
   it('without onlyStopped, Delete removes a running devspace as before', async () => {

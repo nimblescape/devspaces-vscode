@@ -1761,6 +1761,21 @@ describe('Devspaces whose repository is gone', () => {
     expect(h.service.deleteInWorker).not.toHaveBeenCalled();
   });
 
+  it('removes nothing while another window opens it, or while the pending connection files cannot be read', async () => {
+    await h.registry.add(devspace({ repositoryGoneSince: iso(NOW) }));
+    const entry = (await h.registry.get(ENV_ID))!;
+    await h.sessionFiles.writePending(ENV_ID, OTHER_WINDOW_ID);
+    expect(await h.controller.removeGoneDevspace(entry)).toBe(false);
+    expect(h.service.deleteInWorker).not.toHaveBeenCalled();
+    expect(h.logger.info).toHaveBeenCalledWith('The devspace of acme/api is not removed now: a window uses it, opens it, or works on it.');
+    await h.sessionFiles.removePending(ENV_ID);
+    vi.spyOn(h.sessionFiles, 'readPendings').mockRejectedValueOnce(new Error('EACCES: permission denied'));
+    expect(await h.controller.removeGoneDevspace(entry)).toBe(false);
+    expect(h.service.deleteInWorker).not.toHaveBeenCalled();
+    // No message: the automatic removal only logs.
+    expect(fakeVscode.window.showErrorMessage).not.toHaveBeenCalled();
+  });
+
   it('removes nothing of a devspace on another Docker host, and logs a refusal of the worker without a message', async () => {
     await h.registry.add(devspace({ repositoryGoneSince: iso(NOW), dockerHost: 'ssh://elsewhere' }));
     expect(await h.controller.removeGoneDevspace((await h.registry.get(ENV_ID))!)).toBe(false);

@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import {
   GoneTexts,
   applyRepositoryAnswers,
+  automaticRemovalRefusal,
   deletedRepositoriesOf,
   formatDay,
   goneSince,
@@ -235,6 +236,22 @@ describe('applyRepositoryAnswers', () => {
     const entries = [devspace({ id: 'a', repositoryGoneSince: NOW, keepWhenRepositoryGone: true })];
     expect(applyRepositoryAnswers(entries, new Map(), '2026-12-20T08:00:00.000Z', {}, none)).toEqual({ first: [], announced: [] });
     expect(entries[0]).toMatchObject({ repositoryGoneSince: NOW, keepWhenRepositoryGone: true });
+  });
+});
+
+describe('automaticRemovalRefusal', () => {
+  const gone = devspace({ repositoryGoneSince: '2026-12-16T08:00:00.000Z', gitSummary: summary() });
+
+  it('allows the removal of a gone devspace without work, and of one whose files are missing', () => {
+    expect(automaticRemovalRefusal(gone, true)).toBeUndefined();
+    expect(automaticRemovalRefusal({ ...gone, gitSummary: summary({ uncommittedFiles: 1 }) }, false)).toBeUndefined();
+  });
+
+  it('refuses after Keep Devspace, an answer "found", and with work or an unknown Git state', () => {
+    expect(automaticRemovalRefusal({ ...gone, keepWhenRepositoryGone: true }, true)).toBe('Keep Devspace was chosen for it');
+    expect(automaticRemovalRefusal(devspace({ gitSummary: summary() }), true)).toBe('GitHub lists its repository again');
+    expect(automaticRemovalRefusal({ ...gone, gitSummary: summary({ stashes: 1 }) }, true)).toContain('work that is not on GitHub');
+    expect(automaticRemovalRefusal({ ...gone, lastSeenInUseAt: '2026-12-11T08:00:00.000Z' }, true)).toContain('is not known');
   });
 });
 
