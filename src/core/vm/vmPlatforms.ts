@@ -32,7 +32,7 @@ async function prefetch(
     return;
   }
   await fs.promises.mkdir(path.dirname(target), { recursive: true });
-  await (download ?? downloadVmImage)({ ...rest, target });
+  await (download ?? downloadVmImage)({ ...rest, target, onNotice: (message) => logger.info(message) });
 }
 
 /** Moves the downloaded image `from` to `to`, where the setup takes it; nothing when `from` is missing (the setup downloads). */

@@ -117,10 +117,12 @@ export interface InstallOwnDockerCliOptions extends DockerCliPlatformOptions {
   signal?: AbortSignal;
   /** Called while bytes arrive; `total` from Content-Length, when known. */
   onProgress?: (received: number, total: number | undefined) => void;
-  /** For tests. Default: 30 seconds without a byte stop the download. */
+  /** For tests. Default: 30 seconds without a byte end a try of the download. */
   stalledAfterMs?: number;
   /** For tests. Default: nodeHttpsGet. */
   get?: HttpGet;
+  /** For tests. Default: 1 second before the first new try after a cut. */
+  resumeWaitMs?: number;
 }
 
 /** The installs that run in this extension host, by the path of the program. */
@@ -168,6 +170,7 @@ async function installNow(options: InstallOwnDockerCliOptions, current: DockerCl
       signal: options.signal,
       onProgress: options.onProgress,
       get: options.get,
+      resume: { onNotice: (message) => logger.info(message), ...(options.resumeWaitMs !== undefined ? { waitMs: options.resumeWaitMs } : {}) },
     });
     if (download.kind === 'zip') await extractZipEntry(archive, download.entry, part, MAX_CLI_SIZE);
     else await extractTarGzEntry(archive, download.entry, part, MAX_CLI_SIZE);
