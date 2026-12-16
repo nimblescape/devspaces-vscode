@@ -677,9 +677,11 @@ describe('DiscoveryService single repository queries', () => {
   it('lookUpRepository tells NOT_FOUND from a refused access', async () => {
     const replies: Record<string, Reply> = {
       api: { body: { data: { repository: repoNode('acme/api') } } },
-      gone: { body: { data: { repository: null }, errors: [{ type: 'NOT_FOUND', message: "Could not resolve to a Repository with the name 'acme/gone'.", path: ['repository'] }] } },
-      saml: { body: { data: { repository: null }, errors: [{ type: 'FORBIDDEN', message: SAML_MESSAGE, path: ['repository'] }] } },
-      oauth: { body: { data: { repository: null }, errors: [{ type: 'NOT_FOUND', message: oauthMessage('acme'), path: ['repository'] }] } },
+      gone: { body: { data: { repository: null, owner: { login: 'acme' } }, errors: [{ type: 'NOT_FOUND', message: "Could not resolve to a Repository with the name 'acme/gone'.", path: ['repository'] }] } },
+      // The owner login is not found (a renamed or deleted organization): not gone.
+      moved: { body: { data: { repository: null, owner: null }, errors: [{ type: 'NOT_FOUND', message: "Could not resolve to a Repository with the name 'oldco/moved'.", path: ['repository'] }] } },
+      saml: { body: { data: { repository: null, owner: { login: 'acme' } }, errors: [{ type: 'FORBIDDEN', message: SAML_MESSAGE, path: ['repository'] }] } },
+      oauth: { body: { data: { repository: null, owner: { login: 'acme' } }, errors: [{ type: 'NOT_FOUND', message: oauthMessage('acme'), path: ['repository'] }] } },
       silent: { body: { data: { repository: null } } },
       invalid: { body: { data: { repository: { name: 'invalid' } } } },
       limited: { body: { data: null, errors: [{ type: 'RATE_LIMITED', message: 'API rate limit exceeded' }] } },
@@ -687,6 +689,8 @@ describe('DiscoveryService single repository queries', () => {
     const transport = new FakeGitHub((request) => replies[request.variables.name as string]);
     expect(await service(transport).lookUpRepository('acme/api', TOKEN)).toMatchObject({ id: 'R_acme/api', nameWithOwner: 'acme/api' });
     expect(await service(transport).lookUpRepository('acme/gone', TOKEN)).toBe('notFound');
+    expect(await service(transport).lookUpRepository('oldco/moved', TOKEN)).toBe('noAccess');
+    expect(transport.requests.at(-1)?.query).toContain('owner: repositoryOwner(login: $owner)');
     expect(await service(transport).lookUpRepository('acme/saml', TOKEN)).toBe('noAccess');
     expect(await service(transport).lookUpRepository('acme/oauth', TOKEN)).toBe('noAccess');
     expect(await service(transport).lookUpRepository('acme/silent', TOKEN)).toBe('noAccess');

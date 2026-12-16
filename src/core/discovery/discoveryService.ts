@@ -178,10 +178,16 @@ export const VIEWER_QUERY = `query Viewer {
   }
 }`;
 
-/** One repository by owner and name. GitHub follows renames of repositories. */
+/**
+ * One repository by owner and name. GitHub follows renames of repositories. `owner`: the account of that login, so
+ * that an answer NOT_FOUND counts as gone only while the owner still exists under that login (lookUpRepository).
+ */
 export const REPOSITORY_QUERY = `query Repository($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
     ...RepositoryFields
+  }
+  owner: repositoryOwner(login: $owner) {
+    login
   }
 }
 ${REPOSITORY_FIELDS_FRAGMENT}
@@ -376,6 +382,7 @@ interface OrganizationsData {
 
 interface RepositoryData {
   repository?: RepositoryNode | null;
+  owner?: { login?: unknown } | null;
 }
 
 interface NodesData {
@@ -697,7 +704,11 @@ export class DiscoveryService {
     const errors = result.errors ?? [];
     const notFoundOrNoAccess =
       result.data !== undefined && node === null && errors.every((error) => error.type === 'NOT_FOUND' || classifyGraphQLError(error) !== undefined);
-    if (notFoundOrNoAccess) return errors.length > 0 && errors.every(isNotFoundOnly) ? 'notFound' : 'noAccess';
+    // Gone only while the owner account exists under that login: GitHub may not follow a renamed user or organization,
+    // whose repositories then answer NOT_FOUND under the old login (a devspace of an earlier version has only that
+    // name, no ID); an owner that is not found keeps the answer unknown.
+    const ownerExists = isRecord(result.data?.owner);
+    if (notFoundOrNoAccess) return errors.length > 0 && errors.every(isNotFoundOnly) && ownerExists ? 'notFound' : 'noAccess';
     throw new Error(`GitHub did not answer the query for the repository ${repository}: ${describeGraphQLErrors(result.errors)}`);
   }
 
