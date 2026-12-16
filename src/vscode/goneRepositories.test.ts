@@ -298,6 +298,13 @@ describe('GoneRepositories: the automatic removal', () => {
     expect(remove).not.toHaveBeenCalled();
   });
 
+  it('removes a devspace whose files are missing also without a record of its Git state, as its row says', async () => {
+    await seed(devspace(ID_A, 'acme/shop', { repositoryGoneSince: since, gitSummary: undefined }));
+    rows = [row((await registry.get(ID_A))!, { state: 'filesMissing' })];
+    await handler().onChecked(gone());
+    expect(remove).toHaveBeenCalledTimes(1);
+  });
+
   it('removes a devspace whose files are missing, and one without a container', async () => {
     await seed(devspace(ID_A, 'acme/shop', { repositoryGoneSince: since }), devspace(ID_B, 'acme/web', { repositoryGoneSince: since }));
     rows = [row((await registry.get(ID_A))!, { state: 'filesMissing' }), row((await registry.get(ID_B))!, { state: 'noContainer' })];

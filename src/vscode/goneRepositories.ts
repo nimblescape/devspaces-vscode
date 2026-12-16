@@ -147,8 +147,8 @@ export class GoneRepositories {
       if (settings.mode !== 'keep') this.showFirst(entry);
     }
     if (settings.mode !== 'remove') return;
-    // Only after an answer "gone" of this check, and when the time has come.
-    const due = entries.filter((entry) => answers.get(entry.id)?.kind === 'gone' && this.dueNow(entry, recordedWork(entry), now));
+    // Only after an answer "gone" of this check, and when the time has come; with the work as the row shows it.
+    const due = entries.filter((entry) => answers.get(entry.id)?.kind === 'gone' && this.dueNow(entry, this.workOf(entry), now));
     if (due.length === 0) return;
     // The states of now: the removal never relies on an older read (the user may have started the devspace since).
     await this.deps.refreshStates();
@@ -167,7 +167,7 @@ export class GoneRepositories {
 
   /** The automatic removal of `entry`, when it is still due and its row shows it stopped. */
   private async removeIfStill(entry: Devspace): Promise<void> {
-    const row = this.deps.rows().find((each) => each.devspace?.id === entry.id);
+    const row = this.rowOf(entry);
     const why = row === undefined ? 'its state is not known on the current Docker host' : this.notRemovable(row);
     if (why !== undefined) {
       this.deps.logger.info(`The devspace of ${entry.repository} is not removed now, because ${why}. Its repository is still gone.`);
@@ -175,7 +175,7 @@ export class GoneRepositories {
     }
     // The entry as it is now: Keep Devspace in another window, a new use, a new answer.
     const current = await this.deps.registry.get(entry.id);
-    if (current === undefined || current.repositoryGoneSince !== entry.repositoryGoneSince || !this.dueNow(current, row?.state === 'filesMissing' ? 'none' : recordedWork(current), this.clock.now())) return;
+    if (current === undefined || current.repositoryGoneSince !== entry.repositoryGoneSince || !this.dueNow(current, this.workOf(current, row), this.clock.now())) return;
     const since = goneSince(current);
     this.deps.logger.info(`The devspace of ${current.repository} is removed: GitHub has not returned its repository since ${current.repositoryGoneSince ?? ''}.`);
     let removed = false;
@@ -189,6 +189,20 @@ export class GoneRepositories {
     this.show('info', GoneTexts.removed(current.repository, since !== undefined ? this.date(since) : '', login), [GoneActions.showDetails], async (choice) => {
       if (choice === GoneActions.showDetails) this.deps.showLog();
     });
+  }
+
+  /** The row of `entry` in the repository view of the last render. */
+  private rowOf(entry: Devspace): RepositoryRow | undefined {
+    return this.deps.rows().find((each) => each.devspace?.id === entry.id);
+  }
+
+  /**
+   * The work of `entry` as its row shows it (the same plan as the row and the notification): none with missing files;
+   * while the devspace runs, the counts of the last read of its container; else, and without a row or a known state,
+   * the recorded Git state.
+   */
+  private workOf(entry: Devspace, row = this.rowOf(entry)): WorkState {
+    return row === undefined || row.stateUnknown === true ? recordedWork(entry) : workOfRow(entry, row.state, row.counts);
   }
 
   /** Why the row does not allow the removal now; undefined when it does. */
@@ -205,9 +219,8 @@ export class GoneRepositories {
     const { mode, days } = deletedRepositoriesOf(settings);
     const login = this.deps.loginOf(entry);
     const gone = GoneTexts.gone(entry.repository, login);
-    const row = this.deps.rows().find((each) => each.devspace?.id === entry.id);
-    // As the row shows it: while the devspace runs, the counts of the last read of its container; else the recorded ones.
-    const work: WorkState = row === undefined || row.stateUnknown === true ? recordedWork(entry) : workOfRow(entry, row.state, row.counts);
+    const row = this.rowOf(entry);
+    const work = this.workOf(entry, row);
     const counts = row?.counts ?? entry.gitSummary;
     if (mode === 'ask') {
       this.show('info', `${gone} ${GoneTexts.goneAsk}`, [GoneActions.delete, GoneActions.showDetails], (choice) => this.onButton(entry, choice));
