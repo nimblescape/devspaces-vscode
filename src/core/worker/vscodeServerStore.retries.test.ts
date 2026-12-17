@@ -109,6 +109,14 @@ describe('the tries of the fetch of a VS Code server', () => {
     expect(tmpEntries(h.root)).toEqual([]);
   });
 
+  it('also tries again after a name that cannot be resolved, and after an error that wraps a network error', async () => {
+    const wrapped = Object.assign(new Error('the request failed'), { cause: reset() });
+    const h = harness([Object.assign(new Error('getaddrinfo ENOTFOUND update.code.visualstudio.com'), { code: 'ENOTFOUND' })], [wrapped]);
+    expect(await ensureServer(h.deps, SERVER, 'linux-x64', never())).toBe(true);
+    expect(h.urls).toEqual([API, API, DOWNLOAD, DOWNLOAD]);
+    expect(tries(h.log)).toHaveLength(2);
+  });
+
   it('tries the download again after a connection reset in its body, with a new file', async () => {
     const broken = (): HttpStreamResponse => ({
       status: 200,

@@ -142,7 +142,8 @@ class TransientFetchError extends FetchError {}
 
 /**
  * The codes of the errors of a connection that a second try may not meet: a reset or refused connection, a timeout of
- * the system, a network that cannot be reached, a name that cannot be resolved for now, a body that ended too early.
+ * the system, a network that cannot be reached, a name that cannot be resolved (the resolver of a Docker network can
+ * fail for a moment), a body that ended too early.
  */
 const NETWORK_ERROR_CODES: ReadonlySet<string> = new Set([
   'ECONNRESET',
@@ -154,13 +155,22 @@ const NETWORK_ERROR_CODES: ReadonlySet<string> = new Set([
   'EHOSTUNREACH',
   'ENETDOWN',
   'EAI_AGAIN',
+  'ENOTFOUND',
   'ERR_STREAM_PREMATURE_CLOSE',
 ]);
 
-/** True for an error of a broken connection (its `code` in NETWORK_ERROR_CODES). */
+/**
+ * True for an error of a broken connection: its `code`, or the `code` of an error that it wraps (`cause`, at most 3
+ * levels), is in NETWORK_ERROR_CODES.
+ */
 function isNetworkError(error: unknown): boolean {
-  const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined;
-  return typeof code === 'string' && NETWORK_ERROR_CODES.has(code);
+  let current = error;
+  for (let level = 0; level <= 3 && typeof current === 'object' && current !== null; level++) {
+    const { code, cause } = current as { code?: unknown; cause?: unknown };
+    if (typeof code === 'string' && NETWORK_ERROR_CODES.has(code)) return true;
+    current = cause;
+  }
+  return false;
 }
 
 /** The failure of an answer other than HTTP 200: TransientFetchError for HTTP 429 and 5xx. */
