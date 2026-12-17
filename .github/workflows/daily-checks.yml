@@ -6,7 +6,8 @@
 # manual start. Each job calls the workflow of one pin, which checks the
 # current pin and, when there is a newer version, opens a pull request for it,
 # starts the workflow "CI" on its branch, and deletes the runs of the pull
-# request that wait for an approval (scripts/drop-approval-runs.sh):
+# request that wait for an approval (scripts/drop-approval-runs.sh); the job
+# "Leftover approval runs" then deletes such runs that a pin missed:
 #   Docker CLI    docker-cli.yml    the Docker CLI of Devspaces
 #                                   (src/core/docker/dockerCliPin.json)
 #   Buildx image  buildx-image.yml  the build image of Devspaces
@@ -103,3 +104,27 @@ jobs:
       pull-requests: write
       # The start of the workflow "CI" on that branch, and the deletion of the waiting runs of the pull request.
       actions: write
+
+  leftovers:
+    name: Leftover approval runs
+    # After the pins, also when one of them failed: their runs of today count too.
+    needs: [docker-cli, buildx-image, vm-image, lima, node-version]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      # The deletion of the runs that github-actions[bot] started for a pull request and that wait for an approval, or
+      # that ended without a job, which drop-approval-runs.sh of a pin may have missed.
+      actions: write
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Delete the leftover runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # On a pull request that changes this workflow, the job only lists them.
+          DRY_RUN: ${{ github.event_name == 'pull_request' && '1' || '0' }}
+        run: bash scripts/drop-approval-runs.sh --leftovers
