@@ -33,7 +33,7 @@
 // demo repository GIF_REPOSITORY of the demo account, without container, on the engine of the runner, which the host
 // GIF_HOST of the SSH config reaches (prepareGif). That run has no plain container.
 // Each download from the network (VS Code, Dev Containers and the VSIX of the last release) is tried again after an
-// error (withTries, NETWORK_TRIES), and the process ends as soon as the preparation is done (see the call of main).
+// error (withTries, NETWORK_TRIES; Dev Containers MARKETPLACE_TRIES), and the process ends as soon as the preparation is done (see the call of main).
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -175,6 +175,12 @@ const REMOTE_ENGINE_WAIT_MS = 120_000;
  */
 const NETWORK_TRIES = 3;
 const NETWORK_RETRY_WAIT_MS = 10_000;
+/**
+ * The tries of the installation of Dev Containers from the Marketplace: the Marketplace answered "Extension
+ * 'ms-vscode-remote.remote-containers' not found" for 30 seconds once (run 49392806648), while other jobs installed it in
+ * the same minute; 5 tries wait 10, 20, 30 and 40 s, about 2 minutes in all.
+ */
+const MARKETPLACE_TRIES = 5;
 
 const log: Logger = {
   info: (message) => console.log(`INFO  ${message}`),
@@ -184,18 +190,18 @@ const log: Logger = {
 };
 
 /**
- * The result of `run`, which tries again after an error, NETWORK_TRIES times in all, with a growing wait between the
- * tries. `run` learns whether its try is the last one, so that it can return a failed answer there instead of an
- * error. `what` names the download in the log.
+ * The result of `run`, which tries again after an error, `tries` times in all (NETWORK_TRIES by default), with a
+ * growing wait between the tries. `run` learns whether its try is the last one, so that it can return a failed answer
+ * there instead of an error. `what` names the download in the log.
  */
-async function withTries<T>(what: string, run: (lastTry: boolean) => Promise<T>): Promise<T> {
+async function withTries<T>(what: string, run: (lastTry: boolean) => Promise<T>, tries = NETWORK_TRIES): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     try {
-      return await run(attempt === NETWORK_TRIES);
+      return await run(attempt === tries);
     } catch (error) {
-      if (attempt >= NETWORK_TRIES) throw error;
+      if (attempt >= tries) throw error;
       const waitMs = NETWORK_RETRY_WAIT_MS * attempt;
-      log.warn(`${what} failed (try ${attempt} of ${NETWORK_TRIES}), the next try in ${waitMs / 1000} s: ${String(error)}`);
+      log.warn(`${what} failed (try ${attempt} of ${tries}), the next try in ${waitMs / 1000} s: ${String(error)}`);
       await new Promise((resolve) => setTimeout(resolve, waitMs));
     }
   }
@@ -241,11 +247,15 @@ async function trustExtension(): Promise<TestVscode> {
   const requested = process.env.VSCODE_TEST_VERSION || 'stable';
   const executable = await withTries(`The download of VS Code ${requested}`, () => downloadAndUnzipVSCode(requested));
   const [cli, ...cliArgs] = resolveCliArgsFromVSCodeExecutablePath(executable);
-  await withTries('The installation of Dev Containers from the Marketplace', async () => {
-    const install = childProcess.spawnSync(cli, [...cliArgs, '--install-extension', 'ms-vscode-remote.remote-containers'], { encoding: 'utf8' });
-    log.info(`Dev Containers: exit code ${install.status}\n${install.stdout}${install.stderr}`);
-    if (install.status !== 0) throw new Error(`exit code ${install.status}`);
-  });
+  await withTries(
+    'The installation of Dev Containers from the Marketplace',
+    async () => {
+      const install = childProcess.spawnSync(cli, [...cliArgs, '--install-extension', 'ms-vscode-remote.remote-containers'], { encoding: 'utf8' });
+      log.info(`Dev Containers: exit code ${install.status}\n${install.stdout}${install.stderr}`);
+      if (install.status !== 0) throw new Error(`exit code ${install.status}`);
+    },
+    MARKETPLACE_TRIES,
+  );
   const extensionsDir = cliArgs.find((arg) => arg.startsWith('--extensions-dir='))?.slice('--extensions-dir='.length);
   if (!extensionsDir) throw new Error(`No extensions folder in ${cliArgs.join(' ')}.`);
   for (const line of answerAttachQuestion(extensionsDir)) log.info(line);

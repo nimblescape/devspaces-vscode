@@ -28,6 +28,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { Transform } from 'stream';
 import { pipeline } from 'stream/promises';
+import { setTimeout as sleep } from 'timers/promises';
 import { errorMessage } from '../errors';
 import { acquireFlock, flockFailure, openPlainLockFile, startFlockProcess, type FlockAttempt, type FlockProcess } from '../helperChannel/lockFile';
 import { type VscodePlatform, type VscodeQuality, type VscodeServerRef } from '../helperChannel/protocol';
@@ -58,6 +59,13 @@ export const MAX_SERVER_REDIRECTS = 5;
 export const MAX_UPDATE_SERVICE_BYTES = 64 * 1024;
 /** The longest unpack of the archive by `tar`. */
 export const SERVER_UNPACK_TIMEOUT_MS = 5 * 60_000;
+/**
+ * The tries of each request of a fetch (the answer of the update service, the download): the first and two more after
+ * a failure that a later try may not meet (TransientFetchError).
+ */
+export const SERVER_FETCH_TRIES = 3;
+/** The waits before the second and the third try. */
+export const SERVER_FETCH_RETRY_WAITS_MS: readonly number[] = [2_000, 5_000];
 
 /** The request of the update service for the server of `server` on `platform` (JSON: `url`, `sha256hash`). */
 export function serverVersionUrl(server: VscodeServerRef, platform: VscodePlatform): string {
@@ -112,6 +120,8 @@ export interface VscodeStoreDeps {
   maxBytes?: number;
   /** The longest time without data of a download (the tests); default DOWNLOAD_STALL_MS. */
   stallMs?: number;
+  /** The waits before the tries after the first (the tests); default SERVER_FETCH_RETRY_WAITS_MS. */
+  retryWaitsMs?: readonly number[];
   /**
    * The fetch of the Monitor's background run (its log lines name the run, not an open and the fallback of the
    * Dev Containers extension).
@@ -123,6 +133,71 @@ export interface VscodeStoreDeps {
 
 /** A failure of a fetch, with the text of its log line. */
 class FetchError extends Error {}
+
+/**
+ * A failure of a request of a fetch that a later try may not meet: a broken connection (NETWORK_ERROR_CODES) or an
+ * answer HTTP 429 or 5xx. fetchServer tries such a request again (withTries).
+ */
+class TransientFetchError extends FetchError {}
+
+/**
+ * The codes of the errors of a connection that a second try may not meet: a reset or refused connection, a timeout of
+ * the system, a network that cannot be reached, a name that cannot be resolved (the resolver of a Docker network can
+ * fail for a moment), a body that ended too early.
+ */
+const NETWORK_ERROR_CODES: ReadonlySet<string> = new Set([
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ECONNABORTED',
+  'ETIMEDOUT',
+  'EPIPE',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'ENETDOWN',
+  'EAI_AGAIN',
+  'ENOTFOUND',
+  'ERR_STREAM_PREMATURE_CLOSE',
+]);
+
+/**
+ * True for an error of a broken connection: its `code`, or the `code` of an error that it wraps (`cause`, at most 3
+ * levels), is in NETWORK_ERROR_CODES.
+ */
+function isNetworkError(error: unknown): boolean {
+  let current = error;
+  for (let level = 0; level <= 3 && typeof current === 'object' && current !== null; level++) {
+    const { code, cause } = current as { code?: unknown; cause?: unknown };
+    if (typeof code === 'string' && NETWORK_ERROR_CODES.has(code)) return true;
+    current = cause;
+  }
+  return false;
+}
+
+/** The failure of an answer other than HTTP 200: TransientFetchError for HTTP 429 and 5xx. */
+function statusError(what: string, status: number): FetchError {
+  const message = `${what} answered HTTP ${status}`;
+  return status === 429 || (status >= 500 && status <= 599) ? new TransientFetchError(message) : new FetchError(message);
+}
+
+/**
+ * Runs one request of a fetch (`attempt`) up to SERVER_FETCH_TRIES times: again after a TransientFetchError or a
+ * network error (isNetworkError), after the wait of `waits` (SERVER_FETCH_RETRY_WAITS_MS), with one line in the log for
+ * each new try. Any other failure, the last one, and a cancel or the time limit of the fetch (`signal`, also during a
+ * wait) end it at once. A stall is no reason to try again: an open would wait DOWNLOAD_STALL_MS for each try.
+ */
+async function withTries<T>(deps: VscodeStoreDeps, what: string, signal: AbortSignal, attempt: () => Promise<T>): Promise<T> {
+  const waits = deps.retryWaitsMs ?? SERVER_FETCH_RETRY_WAITS_MS;
+  for (let tried = 1; ; tried++) {
+    try {
+      return await attempt();
+    } catch (error) {
+      if (signal.aborted || tried >= SERVER_FETCH_TRIES || !(error instanceof TransientFetchError || isNetworkError(error))) throw error;
+      const wait = waits[Math.min(tried, waits.length) - 1] ?? 0;
+      deps.logger.info(`${what} failed (${errorMessage(error)}); try ${tried + 1} of ${SERVER_FETCH_TRIES} in ${Math.round(wait / 1000)} s.`);
+      await sleep(wait, undefined, { signal });
+    }
+  }
+}
 
 /**
  * Makes sure that the store has the server of `server` for `platform`; the one function of the store, for the open and
@@ -376,8 +451,13 @@ async function fetchServer(deps: VscodeStoreDeps, server: VscodeServerRef, platf
   const unpacked = path.posix.join(own, 'server');
   try {
     const stallMs = deps.stallMs ?? DOWNLOAD_STALL_MS;
-    const { url, sha256 } = await serverDownload(deps.transport, server, platform, signal, stallMs);
-    const hash = await downloadToFile(deps.transport, url, archive, deps.maxBytes ?? MAX_SERVER_ARCHIVE_BYTES, signal, undefined, undefined, stallMs);
+    // Each request again after a broken connection or HTTP 429 or 5xx (withTries), within the time limit of the fetch.
+    const { url, sha256 } = await withTries(deps, 'The request of the update service', signal, () => serverDownload(deps.transport, server, platform, signal, stallMs));
+    const hash = await withTries(deps, 'The download of the VS Code server', signal, async () => {
+      // downloadToFile writes only a new file: the part of a try that failed goes first.
+      await fs.promises.rm(archive, { force: true });
+      return downloadToFile(deps.transport, url, archive, deps.maxBytes ?? MAX_SERVER_ARCHIVE_BYTES, signal, undefined, undefined, stallMs);
+    });
     if (hash !== sha256) throw new FetchError(`the SHA-256 of the download ${hash} is not the ${sha256} of the update service`);
     await fs.promises.mkdir(unpacked, { mode: 0o700 });
     await deps.unpack(archive, unpacked, signal);
@@ -426,7 +506,7 @@ async function serverDownload(
     if (stall.aborted && !signal.aborted) throw new FetchError(`the update service did not answer within ${Math.round(stallMs / 1000)} s`);
     throw error;
   }
-  if (response.status !== 200) throw new FetchError(`the update service answered HTTP ${response.status}`);
+  if (response.status !== 200) throw statusError('the update service', response.status);
   // At most MAX_UPDATE_SERVICE_BYTES (httpsRequest stops reading there; checked here too, whatever the transport).
   if (Buffer.byteLength(response.body, 'utf8') > MAX_UPDATE_SERVICE_BYTES) throw new FetchError(`the update service answered more than ${MAX_UPDATE_SERVICE_BYTES} bytes`);
   let value: unknown;
@@ -513,7 +593,7 @@ export async function downloadToFile(
       }
       if (response.status !== 200) {
         response.body.destroy();
-        throw new FetchError(`the download answered HTTP ${response.status}`);
+        throw statusError('the download', response.status);
       }
       const length = Number(response.headers['content-length']);
       if (Number.isFinite(length) && length > maxBytes) {
@@ -544,7 +624,9 @@ export async function downloadToFile(
     if (signal.aborted) throw error;
     if (stall.signal.aborted) throw new FetchError(`the download stalled: no data for ${Math.round(stallMs / 1000)} s${progress()}`);
     if (error instanceof FetchError || !receiving) throw error;
-    throw new FetchError(`${errorMessage(error)}${progress()}`);
+    // A broken connection during the body stays one that a later try may not meet.
+    const message = `${errorMessage(error)}${progress()}`;
+    throw isNetworkError(error) ? new TransientFetchError(message) : new FetchError(message);
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
