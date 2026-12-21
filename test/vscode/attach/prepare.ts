@@ -32,8 +32,11 @@
 // With DEVSPACE_TEST_ATTACH_PREPARE=gif (the README GIF, test/gif/record.mjs, a CI job of its own), the devspace is the
 // demo repository GIF_REPOSITORY of the demo account, without container, on the engine of the runner, which the host
 // GIF_HOST of the SSH config reaches (prepareGif). That run has no plain container.
-// Each download from the network (VS Code, Dev Containers and the VSIX of the last release) is tried again after an
-// error (withTries, NETWORK_TRIES; Dev Containers MARKETPLACE_TRIES), and the process ends as soon as the preparation is done (see the call of main).
+// Dev Containers comes from the VSIX file of DEV_CONTAINERS_VSIX, which the CI job "dev containers" got from the
+// Marketplace once for every VS Code job of the run (scripts/devContainers.mjs says why); without it, from the
+// Marketplace. Each download from the network (VS Code, Dev Containers without DEV_CONTAINERS_VSIX and the VSIX of the
+// last release) is tried again after an error (withTries, NETWORK_TRIES; Dev Containers MARKETPLACE_TRIES of
+// scripts/devContainers.mjs), and the process ends as soon as the preparation is done (see the call of main).
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -54,6 +57,7 @@ import { newComputerId } from '../../../src/core/storage/computerId';
 import { folderUriParts, type WindowDocker } from '../../../src/vscode/connection/authority';
 import { answerAttachQuestion } from '../../../scripts/attachQuestion.mjs';
 import { allowSlowConnects } from '../../../scripts/connectAttempts.mjs';
+import { installDevContainers } from '../../../scripts/devContainers.mjs';
 
 /** The checkout: the bundle runs from out/test/vscode/attach/. */
 const ROOT = path.resolve(__dirname, '../../../..');
@@ -175,12 +179,6 @@ const REMOTE_ENGINE_WAIT_MS = 120_000;
  */
 const NETWORK_TRIES = 3;
 const NETWORK_RETRY_WAIT_MS = 10_000;
-/**
- * The tries of the installation of Dev Containers from the Marketplace: the Marketplace answered "Extension
- * 'ms-vscode-remote.remote-containers' not found" for 30 seconds once (run 49392806648), while other jobs installed it in
- * the same minute; 5 tries wait 10, 20, 30 and 40 s, about 2 minutes in all.
- */
-const MARKETPLACE_TRIES = 5;
 
 const log: Logger = {
   info: (message) => console.log(`INFO  ${message}`),
@@ -240,22 +238,15 @@ git -c user.name=Test -c user.email=test@example.invalid commit -q -m 'Initial c
 
 /**
  * trustedExtensionAuthAccess of the product.json of the test VS Code names the extension for `github`. Dev Containers
- * is installed into the extensions folder of @vscode/test-cli (which then does not install it again), without its
- * attach question (scripts/attachQuestion.mjs). Returns the command line of the test VS Code.
+ * is installed into the extensions folder of @vscode/test-cli (which then does not install it again), from the VSIX file
+ * of DEV_CONTAINERS_VSIX or else from the Marketplace (scripts/devContainers.mjs), without its attach question
+ * (scripts/attachQuestion.mjs). Returns the command line of the test VS Code.
  */
 async function trustExtension(): Promise<TestVscode> {
   const requested = process.env.VSCODE_TEST_VERSION || 'stable';
   const executable = await withTries(`The download of VS Code ${requested}`, () => downloadAndUnzipVSCode(requested));
   const [cli, ...cliArgs] = resolveCliArgsFromVSCodeExecutablePath(executable);
-  await withTries(
-    'The installation of Dev Containers from the Marketplace',
-    async () => {
-      const install = childProcess.spawnSync(cli, [...cliArgs, '--install-extension', 'ms-vscode-remote.remote-containers'], { encoding: 'utf8' });
-      log.info(`Dev Containers: exit code ${install.status}\n${install.stdout}${install.stderr}`);
-      if (install.status !== 0) throw new Error(`exit code ${install.status}`);
-    },
-    MARKETPLACE_TRIES,
-  );
+  await installDevContainers({ cli, cliArgs, vsix: process.env.DEV_CONTAINERS_VSIX || undefined, log });
   const extensionsDir = cliArgs.find((arg) => arg.startsWith('--extensions-dir='))?.slice('--extensions-dir='.length);
   if (!extensionsDir) throw new Error(`No extensions folder in ${cliArgs.join(' ')}.`);
   for (const line of answerAttachQuestion(extensionsDir)) log.info(line);

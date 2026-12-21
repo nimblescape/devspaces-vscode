@@ -24,17 +24,20 @@
 # remote" starts VS Code in the window of a devspace on a Docker Engine over
 # SSH, and the job "vscode update" in the window of a devspace before and after
 # the update from the last released version. The VSIX of the job "package" stays
-# a workflow artifact for inspection. Each job keeps the npm packages that it
-# downloads in the cache of GitHub Actions (actions/setup-node, key from
-# package-lock.json), so the next run downloads none; npm ci checks each package
-# from the cache against its hash in package-lock.json, as a download. This
-# workflow publishes nothing: the release workflow calls it for the commit of a
-# version and publishes the VSIX of that call. A push or a pull request that
-# changes only documentation, Markdown files and the files of docs/, starts no
-# run; the release calls this workflow for each version, where these path
-# filters do not apply. The workflow "VS Code versions" calls it once per week
-# with another VS Code version for the VS Code jobs; such a call runs only the
-# job "package", for the VSIX, and the VS Code jobs.
+# a workflow artifact for inspection. The job "dev containers" gets the Dev
+# Containers extension from the Marketplace once, the newest release for the VS
+# Code version of the run, and every VS Code job installs its VSIX file. Each
+# job keeps the npm packages that it downloads in the cache of GitHub Actions
+# (actions/setup-node, key from package-lock.json), so the next run downloads
+# none; npm ci checks each package from the cache against its hash in
+# package-lock.json, as a download. This workflow publishes nothing: the release
+# workflow calls it for the commit of a version and publishes the VSIX of that
+# call. A push or a pull request that changes only documentation, Markdown files
+# and the files of docs/, starts no run; the release calls this workflow for
+# each version, where these path filters do not apply. The workflow "VS Code
+# versions" calls it once per week with another VS Code version for the VS Code
+# jobs; such a call runs only the job "package", for the VSIX, the job "dev
+# containers" and the VS Code jobs.
 
 name: CI
 
@@ -143,6 +146,47 @@ jobs:
           name: vsix${{ env.ARTIFACT_SUFFIX }}
           path: '*.vsix'
           if-no-files-found: error
+
+  dev-containers:
+    # The Dev Containers extension for every VS Code job of this run, from the Marketplace once: the VS Code CLI of the VS
+    # Code version of the run installs the newest release that supports that version, and the job keeps the VSIX file
+    # that the CLI downloaded and whose signature it checked (scripts/dev-containers.mjs fetch). The VS Code jobs install
+    # this file and ask the Marketplace nothing. The Marketplace answered "not found" to one runner for minutes while it
+    # answered the other runners of the same run (scripts/devContainers.mjs). A job of its own, side by side with the job
+    # "package", so that the job "vscode" waits for both at the same time.
+    name: dev containers
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # The VS Code version of the VS Code jobs; empty (also for every event but a call) gives stable.
+      VSCODE_TEST_VERSION: ${{ inputs.vscode-version }}
+    steps:
+      - name: Check out the source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Set up the pinned Node release
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      - name: Install the locked development tools without install scripts
+        run: npm ci --ignore-scripts
+
+      - name: Install Dev Containers from the Marketplace and keep its VSIX file
+        run: node scripts/dev-containers.mjs fetch "$RUNNER_TEMP/dev-containers/dev-containers.vsix"
+
+      # Only the jobs of this run need the file, also when failed jobs run again some days later.
+      - name: Keep the VSIX file of Dev Containers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dev-containers${{ env.ARTIFACT_SUFFIX }}
+          path: ${{ runner.temp }}/dev-containers/dev-containers.vsix
+          if-no-files-found: error
+          retention-days: 7
 
   test-root:
     name: test as root
@@ -254,10 +298,11 @@ jobs:
   vscode:
     # The tests in a real VS Code (.vscode-test.mjs) on the three systems of the users: against the VSIX of the job
     # "package", as users install it, and on Linux also against the development build (npm run test:vscode). The job
-    # waits only for the job "package" and its VSIX, not for the unit tests, so it also runs when a unit test fails. The
-    # Linux runner has no display, so xvfb-run gives VS Code a virtual one; xvfb is preinstalled on ubuntu-latest.
+    # waits only for the job "package" and its VSIX and for the job "dev containers", not for the unit tests, so it also
+    # runs when a unit test fails. The Linux runner has no display, so xvfb-run gives VS Code a virtual one; xvfb is
+    # preinstalled on ubuntu-latest.
     name: vscode (${{ matrix.os }})
-    needs: package
+    needs: [package, dev-containers]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     env:
@@ -283,6 +328,17 @@ jobs:
 
       - name: Install the locked development tools without install scripts
         run: npm ci --ignore-scripts
+
+      - name: Download the VSIX file of Dev Containers of the job "dev containers"
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dev-containers${{ env.ARTIFACT_SUFFIX }}
+          path: ${{ runner.temp }}/dev-containers
+
+      # Into the extensions folder of @vscode/test-cli, which then installs Dev Containers no more.
+      - name: Install Dev Containers into the test VS Code from that file
+        shell: bash
+        run: node scripts/dev-containers.mjs install "$RUNNER_TEMP/dev-containers/dev-containers.vsix"
 
       - name: Run the tests in VS Code against the development build
         if: runner.os == 'Linux'
@@ -322,6 +378,7 @@ jobs:
     # reaches the engine of the runner over SSH, through the container attach-test-engine-host with the Docker socket of
     # the runner (prepare.ts, the engine host); the steps below check the containers with the Docker of the runner.
     name: vscode attach (${{ matrix.part }})
+    needs: dev-containers
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -370,7 +427,15 @@ jobs:
       - name: Install the locked development tools without install scripts
         run: npm ci --ignore-scripts
 
+      - name: Download the VSIX file of Dev Containers of the job "dev containers"
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dev-containers${{ env.ARTIFACT_SUFFIX }}
+          path: ${{ runner.temp }}/dev-containers
+
       - name: Prepare the Docker engine and the test VS Code
+        env:
+          DEV_CONTAINERS_VSIX: ${{ runner.temp }}/dev-containers/dev-containers.vsix
         run: npm run test:vscode:attach:prepare
 
       - name: Give the runner a Git configuration and an SSH agent with a key
@@ -468,6 +533,7 @@ jobs:
     # runner gets a container with the name of the devspace container, which the window must not use. A job of its
     # own, so that the engine of the runner has no objects of the other attach tests.
     name: vscode attach remote
+    needs: dev-containers
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -504,9 +570,16 @@ jobs:
       - name: Install the locked development tools without install scripts
         run: npm ci --ignore-scripts
 
+      - name: Download the VSIX file of Dev Containers of the job "dev containers"
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dev-containers${{ env.ARTIFACT_SUFFIX }}
+          path: ${{ runner.temp }}/dev-containers
+
       - name: Prepare a Docker engine over SSH and the test VS Code
         env:
           DEVSPACE_TEST_ATTACH_PREPARE: remote
+          DEV_CONTAINERS_VSIX: ${{ runner.temp }}/dev-containers/dev-containers.vsix
         run: npm run test:vscode:attach:prepare
 
       - name: Run the tests in the window of a devspace on the Docker engine over SSH
@@ -540,6 +613,7 @@ jobs:
     # user data folder, runs the new version in the same window. A job of its own, so that the engine of the runner has
     # no objects of the other attach tests.
     name: vscode update
+    needs: dev-containers
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -576,11 +650,18 @@ jobs:
       - name: Install the locked development tools without install scripts
         run: npm ci --ignore-scripts
 
+      - name: Download the VSIX file of Dev Containers of the job "dev containers"
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dev-containers${{ env.ARTIFACT_SUFFIX }}
+          path: ${{ runner.temp }}/dev-containers
+
       # The token only raises the rate limit of the GitHub API for the read of the latest release.
       - name: Prepare the Docker engine and the test VS Code with the last released version of the extension
         env:
           DEVSPACE_TEST_ATTACH_PREPARE: update
           GITHUB_TOKEN: ${{ github.token }}
+          DEV_CONTAINERS_VSIX: ${{ runner.temp }}/dev-containers/dev-containers.vsix
         run: npm run test:vscode:attach:prepare
 
       - name: Run the tests in the window of the devspace with the last released version
