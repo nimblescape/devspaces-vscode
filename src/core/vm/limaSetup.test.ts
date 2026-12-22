@@ -11,6 +11,7 @@ import { silentLogger, type ProcessRunner, type RunResult } from '../ports';
 import { limaPaths } from './limaInstance';
 import { limaDiskDownload, LimaSetup, LimaSetupError, type LimaSetupDeps, type LimaSetupStep } from './limaSetup';
 import { LimaVm } from './limaVm';
+import { VM_SETUP_UPGRADE_SCRIPT } from './vmUpdates';
 
 const GIB = 2 ** 30;
 const DIGEST = `sha256:${'b'.repeat(64)}`;
@@ -28,16 +29,24 @@ afterEach(() => {
   fs.rmSync(home, { recursive: true, force: true });
 });
 
-/** A runner for `limactl` (list answers with `state`) and for `ssh … docker info`; it records the calls. */
-function fakeRunner(state: { status: string }, docker: Partial<RunResult> = { stdout: '29.1.0\n' }): { runner: ProcessRunner; calls: string[][] } {
+/** The answer of the package upgrade of a new VM that installed nothing that needs a new start. */
+const UPGRADED_NOTHING = 'started 0\nnow 1766400000\nupgrade inactive\ndocker 0 1766300000\ncontainerd 0 1766300000\nkernel 0 1766300000\n';
+
+/**
+ * A runner for `limactl` (list answers with `state`), for `ssh … docker info`, and for the package upgrade of a new VM
+ * over `ssh … sh -s` (`upgrade`); it records the calls.
+ */
+function fakeRunner(state: { status: string }, docker: Partial<RunResult> = { stdout: '29.1.0\n' }, upgrade = UPGRADED_NOTHING): { runner: ProcessRunner; calls: string[][] } {
   const calls: string[][] = [];
   return {
     calls,
     runner: {
-      run: async (file, args): Promise<RunResult> => {
+      run: async (file, args, options): Promise<RunResult> => {
         calls.push([path.basename(file), ...args]);
         const base = { exitCode: 0, stdout: '', stderr: '', timedOut: false };
+        if (path.basename(file) === 'ssh' && options?.input === VM_SETUP_UPGRADE_SCRIPT) return { ...base, stdout: upgrade };
         if (path.basename(file) === 'ssh') return { ...base, ...docker };
+        if (args[0] === 'stop') state.status = 'Stopped';
         if (args[0] === 'list') return { ...base, stdout: state.status === '' ? '' : JSON.stringify({ name: 'devspaces', status: state.status }) };
         if (args[0] === 'create') state.status = 'Stopped';
         if (args[0] === 'start') state.status = 'Running';
@@ -173,10 +182,12 @@ describe('LimaSetup', () => {
     const { runner, calls } = fakeRunner(state);
     const steps: LimaSetupStep[] = [];
     await setup(runner, { resources: () => ({ memoryGiB: 6 }) }).setUp((step) => steps.push(step));
-    expect(steps.map((step) => step.kind)).toEqual(['lima', 'download', 'download', 'create', 'start', 'docker']);
+    expect(steps.map((step) => step.kind)).toEqual(['lima', 'download', 'download', 'create', 'start', 'docker', 'update']);
     expect(steps[2]).toEqual({ kind: 'download', received: 5, total: 10 });
     const config = path.join(home, '.nimblescape', 'devspaces', 'lima.yaml');
-    expect(calls.map((call) => call.slice(0, 2).join(' '))).toEqual(['limactl list', 'limactl create', 'limactl list', 'limactl start', 'ssh -F']);
+    // The package upgrade of the new VM installed nothing that needs a new start.
+    expect(calls.map((call) => call.slice(0, 2).join(' '))).toEqual(['limactl list', 'limactl create', 'limactl list', 'limactl start', 'ssh -F', 'ssh -F']);
+    expect(calls[5].at(-1)).toBe('sudo -n sh -s');
     expect(calls[1]).toEqual(['limactl', 'create', '--name=devspaces', '--tty=false', config]);
     const written = JSON.parse(fs.readFileSync(config, 'utf8')) as Record<string, unknown>;
     expect(written).toMatchObject({ vmType: 'vz', arch: 'aarch64', memory: '6GiB', cpus: 4 });
@@ -210,7 +221,18 @@ describe('LimaSetup', () => {
     expect(downloads).toBe(1);
   });
 
-  it('never creates a VM that exists, and refuses a broken one', async () => {
+  it('starts a new VM again when its package upgrade installed a new Docker Engine, containerd or kernel', async () => {
+    const stale = 'started 0\nnow 1766400000\nupgrade inactive\ndocker 1 1766399000\ncontainerd 0 1766300000\nkernel 1 1766399000\n';
+    const { runner, calls } = fakeRunner({ status: '' }, undefined, stale);
+    const steps: LimaSetupStep[] = [];
+    const lines: string[] = [];
+    await setup(runner, { logger: { ...silentLogger, info: (line) => lines.push(line) } }).setUp((step) => steps.push(step));
+    expect(steps.map((step) => step.kind).slice(-4)).toEqual(['start', 'docker', 'update', 'restart']);
+    expect(calls.map((call) => call[1])).toEqual(['list', 'create', 'list', 'start', '-F', '-F', 'stop', 'list', 'start', '-F']);
+    expect(lines).toContain('The new Lima VM of Devspaces starts again, so that it runs the new Docker Engine and the kernel of its package upgrade.');
+  });
+
+  it('never creates a VM that exists, and runs no package upgrade in it', async () => {
     const stopped = fakeRunner({ status: 'Stopped' });
     await setup(stopped.runner).setUp(() => undefined);
     expect(stopped.calls.map((call) => call[1])).toEqual(['list', 'list', 'start', '-F']);
@@ -227,7 +249,7 @@ describe('LimaSetup', () => {
     const old = new Date(Date.now() - 120_000);
     fs.utimesSync(lock, old, old);
     await setup(runner).setUp(() => undefined);
-    expect(calls.map((call) => call[1])).toEqual(['list', 'create', 'list', 'start', '-F']);
+    expect(calls.map((call) => call[1])).toEqual(['list', 'create', 'list', 'start', '-F', '-F']);
     expect(fs.existsSync(lock)).toBe(false);
   });
 

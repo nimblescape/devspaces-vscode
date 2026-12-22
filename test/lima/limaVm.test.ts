@@ -26,6 +26,7 @@ import { VM_TASK_UNIT, VM_TASK_WAIT_MS, VmTask, parseVmTaskStamp, vmTaskDefiniti
 import { LimaSetup } from '../../src/core/vm/limaSetup';
 import { LimaVm } from '../../src/core/vm/limaVm';
 import { limaVmState } from '../../src/core/vm/vmState';
+import { parseVmUpdateCheck, VM_UPDATE_CHECK_SCRIPT, type VmUpdateCheck } from '../../src/core/vm/vmUpdates';
 
 const logger: Logger = {
   info: (line) => console.log(line),
@@ -190,6 +191,25 @@ describe('the Lima VM of Devspaces', () => {
     expect((await docker(['context', 'show'])).stdout.trim()).toBe('default');
     expect(await syncDockerContext(contextDeps, undefined)).toEqual({ kind: 'removed' });
     expect(fs.existsSync(contextDeps.file)).toBe(false);
+
+    // R-VM-007: the check of the updates that need a new start of the VM, as root over the SSH of Lima. Nothing is old
+    // after the start (also the kernel of /boot/vmlinuz runs); Docker Engine whose program a rename replaced, as dpkg
+    // replaces it, is old until it starts again, with the time of the rename by the clock of the VM.
+    const updateCheck = async (): Promise<VmUpdateCheck> => {
+      const result = await runner.run('ssh', limaSshArgs(paths, 'sh -s'), { env: limaEnv(process.env, paths), input: VM_UPDATE_CHECK_SCRIPT, timeoutMs: 60_000 });
+      expect(result.exitCode, result.stderr).toBe(0);
+      const parsed = parseVmUpdateCheck(result.stdout);
+      if (parsed === undefined) throw new Error(`The check of the updates gave no check: ${result.stdout}`);
+      return parsed;
+    };
+    expect((await updateCheck()).stale).toEqual([]);
+    await inVm("sh -c 'cp -p /usr/bin/dockerd /usr/bin/dockerd.new && mv /usr/bin/dockerd.new /usr/bin/dockerd'");
+    const replaced = await updateCheck();
+    expect(replaced.stale.map((item) => item.part)).toEqual(['docker']);
+    expect(Math.abs(replaced.now - (replaced.stale[0]?.changedAt ?? 0))).toBeLessThan(120);
+    await inVm('systemctl restart docker.service');
+    expect((await updateCheck()).stale).toEqual([]);
+    expect(await inVm("docker info --format '{{.ServerVersion}}'")).toBe(engineVersion);
 
     const quiet = Date.now();
     while ((await instance.status()) !== 'stopped') {

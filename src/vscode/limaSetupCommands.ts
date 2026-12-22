@@ -43,6 +43,10 @@ export const LimaSetupTexts = {
         return 'Starting the VM.';
       case 'docker':
         return 'Waiting for Docker in the VM.';
+      case 'update':
+        return 'Installing the updates of the VM. This can take some minutes.';
+      case 'restart':
+        return 'Starting the VM again with the updates.';
     }
   },
   problem: (problem: LimaSetupProblem): string => {
@@ -119,6 +123,10 @@ function barPosition(step: LimaSetupStep): number {
     case 'start':
       return 75;
     case 'docker':
+      return 85;
+    case 'update':
+      return 88;
+    case 'restart':
       return 95;
   }
 }

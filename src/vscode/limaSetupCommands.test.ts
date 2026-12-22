@@ -55,6 +55,8 @@ beforeEach(() => {
       onStep({ kind: 'create' });
       onStep({ kind: 'start' });
       onStep({ kind: 'docker' });
+      onStep({ kind: 'update' });
+      onStep({ kind: 'restart' });
     }),
   };
   useHost = vi.fn(async (_host: string) => true);
@@ -85,6 +87,8 @@ describe('LimaSetupCommands', () => {
       `${LimaSetupTexts.settingUp} Creating the VM.`,
       `${LimaSetupTexts.settingUp} Starting the VM.`,
       `${LimaSetupTexts.settingUp} Waiting for Docker in the VM.`,
+      `${LimaSetupTexts.settingUp} Installing the updates of the VM. This can take some minutes.`,
+      `${LimaSetupTexts.settingUp} Starting the VM again with the updates.`,
     ]);
     // The bar never goes back, and ends below 100 % for the test of the host.
     const total = reports.reduce((sum, report) => sum + (report.increment ?? 0), 0);

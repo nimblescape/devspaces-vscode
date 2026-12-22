@@ -53,6 +53,7 @@ import { VM_IMAGE_PIN } from '../core/vm/vmImage';
 import { limaReplacementPlatform, wslReplacementPlatform } from '../core/vm/vmPlatforms';
 import { VmReplacement } from '../core/vm/vmReplacement';
 import { freeSpace, limaVmState, wslVmState, type VmState } from '../core/vm/vmState';
+import { readVmUpdateCheck } from '../core/vm/vmUpdates';
 import { readContainerLog } from '../core/hosts/monitorLog';
 import { readWorkerLog } from '../core/hosts/workerLogRead';
 import { readContents } from '../core/hosts/contentRead';
@@ -152,6 +153,7 @@ import { WslSetupCommands } from './wslSetupCommands';
 import { LimaSetupCommands, LimaSetupTexts } from './limaSetupCommands';
 import { VmCommands } from './vmCommands';
 import { replacementBlock, VmReplacementWindow } from './vmReplacementWindow';
+import { VmRestartWindow } from './vmRestartWindow';
 import { RepositoryGroupsEditor } from './repositoryGroupsEditor';
 import { SessionCoordinator } from './sessionCoordinator';
 import {
@@ -1783,6 +1785,29 @@ async function activateExtension(
     });
     context.subscriptions.push(replacementWindow);
     replacementWindow.start();
+  }
+  // The message that the VM should start again for the new Docker Engine and kernel of its package upgrade (R-VM-007):
+  // each window asks the VM once an hour on its shared shell, only while it runs and never with a start of it; one
+  // window a day shows the message with Restart the VM….
+  if (vmHost !== undefined) {
+    const restartWindow = new VmRestartWindow({
+      logger,
+      check: async () => {
+        // Windows: while the keeper of the window stops the distribution, nothing runs there; nothing during a
+        // replacement of the VM either.
+        if (vmHost === WSL_HOST && keeper.stopping(WSL_DISTRIBUTION)) return undefined;
+        if ((await replacementBlock(vmReplacement, 'use')) !== undefined) return undefined;
+        return readVmUpdateCheck({
+          run: (command, options) => shells.run(vmHost, command, options),
+          running: async () => (await readVmState()).kind === 'running',
+          logger,
+        });
+      },
+      memory: context.globalState,
+      restart: () => vmCommands.restart(),
+    });
+    context.subscriptions.push(restartWindow);
+    restartWindow.start();
   }
   const controller = new Controller({
     logger,
