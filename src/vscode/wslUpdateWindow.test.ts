@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('vscode', async () => (await import('./testing/fakeVscode')).fakeVscode);
 
-import type { WslRelease, WslVersion } from '../core/docker/wslUpdate';
+import { WslReleasesLimited, type WslRelease, type WslVersion } from '../core/docker/wslUpdate';
 import { fakeVscode, resetFakeVscode } from './testing/fakeVscode';
 import {
   WSL_UPDATE_CHECK_MS,
@@ -15,6 +15,8 @@ import {
   WSL_UPDATE_FIRST_TICK_MS,
   WSL_UPDATE_LATER_KEY,
   WSL_UPDATE_LATER_MS,
+  WSL_UPDATE_LIMITED_MAX_MS,
+  WSL_UPDATE_LIMITED_MIN_MS,
   WSL_UPDATE_TICK_MS,
   WslUpdateTexts,
   WslUpdateWindow,
@@ -126,6 +128,28 @@ describe('WslUpdateWindow: the check', () => {
     expect(values.get(WSL_UPDATE_CHECKED_KEY)).toBe(NOW);
     await updateWindow().tick();
     expect(calls).toEqual([]);
+  });
+
+  it('after the limit of GitHub for requests without a login, checks again after 1 to 6 hours, at random', async () => {
+    const limited = (random: number) =>
+      updateWindow({ random: () => random, releases: async () => (calls.push('releases'), Promise.reject(new WslReleasesLimited('GitHub answered … with HTTP 403: …'))) });
+    await limited(0).tick();
+    expect(logger.warn).toHaveBeenCalledWith('Devspaces could not read the releases of WSL on GitHub, so it checks WSL again in 60 minutes: GitHub answered … with HTTP 403: …');
+    now = NOW + WSL_UPDATE_LIMITED_MIN_MS - 1;
+    await limited(0).tick();
+    expect(calls).toEqual(['releases']);
+    now = NOW + WSL_UPDATE_LIMITED_MIN_MS;
+    await limited(0.5).tick();
+    expect(calls).toEqual(['releases', 'releases']);
+    // The longest wait: 6 hours.
+    now += WSL_UPDATE_LIMITED_MAX_MS - 60_000;
+    await limited(0.99999).tick();
+    now += WSL_UPDATE_LIMITED_MAX_MS - 60_000;
+    await updateWindow().tick();
+    expect(calls).toEqual(['releases', 'releases', 'releases']);
+    now += 60_000;
+    await updateWindow().tick();
+    expect(calls).toEqual(['releases', 'releases', 'releases', 'releases']);
   });
 
   it('Later holds the message back for 7 days', async () => {

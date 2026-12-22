@@ -10,7 +10,7 @@
 // the installer of WSL stops them, and names them. Devspaces never runs `wsl --shutdown`. When the update from the
 // Microsoft Store fails or brings no newer version, the message offers Update from GitHub (`--web-download`).
 import type * as vscode from 'vscode';
-import { compareWslVersions, wslUpdateDue, wslVersionText, type WslRelease, type WslUpdater, type WslVersion } from '../core/docker/wslUpdate';
+import { compareWslVersions, WslReleasesLimited, wslUpdateDue, wslVersionText, type WslRelease, type WslUpdater, type WslVersion } from '../core/docker/wslUpdate';
 import { errorMessage } from '../core/errors';
 import { Actions } from '../core/messages';
 import type { Logger } from '../core/ports';
@@ -23,6 +23,12 @@ export const WSL_UPDATE_FIRST_TICK_MS = 10 * 60_000;
 export const WSL_UPDATE_TICK_MS = 60 * 60_000;
 /** The time between two checks, for all windows. */
 export const WSL_UPDATE_CHECK_MS = 24 * 60 * 60_000;
+/**
+ * After the limit of GitHub for requests without a login (WslReleasesLimited), the next check comes after a random time
+ * between these two instead of a day, so that the computers behind one address spread their requests over the day.
+ */
+export const WSL_UPDATE_LIMITED_MIN_MS = 60 * 60_000;
+export const WSL_UPDATE_LIMITED_MAX_MS = 6 * 60 * 60_000;
 /** Later: the time until the next check. */
 export const WSL_UPDATE_LATER_MS = 7 * 24 * 60 * 60_000;
 /** The keys in the global state: when a window checked last, and until when Later holds (Date.now()). */
@@ -63,6 +69,8 @@ export interface WslUpdateWindowDeps {
   onDidChange: () => void;
   /** For tests. Default: Date.now. */
   now?: () => number;
+  /** For tests. Default: Math.random. */
+  random?: () => number;
 }
 
 export class WslUpdateWindow {
@@ -101,6 +109,13 @@ export class WslUpdateWindow {
       try {
         releases = await this.deps.releases();
       } catch (error) {
+        if (error instanceof WslReleasesLimited) {
+          const wait = WSL_UPDATE_LIMITED_MIN_MS + Math.floor((this.deps.random ?? Math.random)() * (WSL_UPDATE_LIMITED_MAX_MS - WSL_UPDATE_LIMITED_MIN_MS));
+          // The time of the check moves back, so that the next one comes after `wait`.
+          await this.deps.memory.update(WSL_UPDATE_CHECKED_KEY, now - WSL_UPDATE_CHECK_MS + wait);
+          this.deps.logger.warn(`Devspaces could not read the releases of WSL on GitHub, so it checks WSL again in ${Math.ceil(wait / 60_000)} minutes: ${errorMessage(error)}`);
+          return;
+        }
         this.deps.logger.warn(`Devspaces could not read the releases of WSL on GitHub, so it checks WSL again in a day: ${errorMessage(error)}`);
         return;
       }

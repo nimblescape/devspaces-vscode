@@ -93,9 +93,21 @@ export function wslUpdateDue(installed: WslVersion, releases: readonly WslReleas
   return newer.reduce((newest, release) => (compareWslVersions(release.version, newest.version) > 0 ? release : newest));
 }
 
-/** The releases of WSL on GitHub (WSL_RELEASES_URL). Throws an Error with the reason when GitHub does not give them. */
+/**
+ * The error of fetchWslReleases when GitHub refuses the request for its limit of requests without a login (HTTP 403 or
+ * 429): 60 an hour for each address, which many computers behind one address share, for example in a school.
+ */
+export class WslReleasesLimited extends Error {}
+
+/**
+ * The releases of WSL on GitHub (WSL_RELEASES_URL). Throws WslReleasesLimited at the limit of GitHub, else an Error with
+ * the reason when GitHub does not give them.
+ */
 export async function fetchWslReleases(transport: HttpTransport, signal?: AbortSignal): Promise<WslRelease[]> {
   const response = await transport.request({ method: 'GET', url: WSL_RELEASES_URL, headers: { Accept: 'application/vnd.github+json' }, maxBodyBytes: 4 * 1024 * 1024 }, signal);
+  if (response.status === 403 || response.status === 429) {
+    throw new WslReleasesLimited(`GitHub answered ${WSL_RELEASES_URL} with HTTP ${response.status}: the requests without a login from this network reached the limit of GitHub.`);
+  }
   if (response.status !== 200) throw new Error(`GitHub answered ${WSL_RELEASES_URL} with HTTP ${response.status}.`);
   const releases = parseWslReleases(response.body);
   if (releases === undefined) throw new Error(`GitHub answered ${WSL_RELEASES_URL} with no list of releases.`);

@@ -11,6 +11,7 @@ import {
   WSL_UPDATE_ARGS,
   WSL_UPDATE_TIMEOUT_MS,
   WSL_WEB_UPDATE_ARGS,
+  WslReleasesLimited,
   WslUpdater,
   compareWslVersions,
   fetchWslReleases,
@@ -80,8 +81,12 @@ describe('the releases of WSL on GitHub (R-VM-011)', () => {
     await expect(fetchWslReleases(transport)).resolves.toEqual([{ version: [2, 6, 3], publishedAt: Date.parse('2026-12-01T10:00:00Z') }]);
     expect(requests[0]).toMatchObject({ method: 'GET', url: WSL_RELEASES_URL, headers: { Accept: 'application/vnd.github+json' } });
     expect(requests[0].headers).not.toHaveProperty('Authorization');
+    answer.status = 500;
+    await expect(fetchWslReleases(transport)).rejects.toThrow(`GitHub answered ${WSL_RELEASES_URL} with HTTP 500.`);
     answer.status = 403;
-    await expect(fetchWslReleases(transport)).rejects.toThrow(`GitHub answered ${WSL_RELEASES_URL} with HTTP 403.`);
+    await expect(fetchWslReleases(transport)).rejects.toThrow(WslReleasesLimited);
+    answer.status = 429;
+    await expect(fetchWslReleases(transport)).rejects.toThrow('with HTTP 429: the requests without a login from this network reached the limit of GitHub.');
     answer.status = 200;
     answer.body = '{}';
     await expect(fetchWslReleases(transport)).rejects.toThrow('with no list of releases');
