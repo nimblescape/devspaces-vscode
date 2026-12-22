@@ -7,9 +7,10 @@
 // for the architecture of Windows, checks it against the SHA-256 that its code pins, and registers it for the Windows
 // user with `wsl --install --from-file` under the name `devspaces`, with its virtual disk in a folder of Devspaces. The
 // image brings systemd, Docker Engine and the settings of WSL, so systemd starts Docker at the first start of the
-// distribution; the VM upgrades its packages itself (R-VM-007). The removal is `wsl --unregister devspaces`. Whether
-// Devspaces set up the distribution comes from the registry of the Windows user (the folder of its virtual disk). No
-// `vscode`.
+// distribution; the VM upgrades its packages itself (R-VM-007), the first time right in the setup, which starts the
+// distribution again when that upgrade installed a new Docker Engine or containerd (src/core/vm/vmUpdates.ts). The
+// removal is `wsl --unregister devspaces`. Whether Devspaces set up the distribution comes from the registry of the
+// Windows user (the folder of its virtual disk). No `vscode`.
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -20,6 +21,7 @@ import { errorCode } from '../storage/paths';
 import { envValue } from './dockerCli';
 import { WSL_DISTRIBUTION, WSL_LIST_ARGS, WSL_START_ATTEMPTS, parseWslList, wslCommandArgs, wslEnv, wslStartTimedOut, wslText } from './dockerHost';
 import { downloadVmImage, verifiedFileSize, VM_IMAGE_PIN, vmImageFile, type DownloadVmImageOptions, type VmImageFile, type VmImagePin } from '../vm/vmImage';
+import { upgradeNewVm, vmPartNames } from '../vm/vmUpdates';
 
 /** `wsl --install --from-file`, with `--name` and `--location`, needs WSL 2.4.4 or later. */
 export const WSL_FROM_FILE_VERSION: readonly [number, number, number] = [2, 4, 4];
@@ -434,7 +436,11 @@ export type WslSetupStep =
   | { kind: 'download'; received: number; total: number | undefined }
   | { kind: 'register' }
   /** The first start of the distribution and of Docker in it (in a virtual machine, it can take minutes). */
-  | { kind: 'start' };
+  | { kind: 'start' }
+  /** The package upgrade of the new distribution (src/core/vm/vmUpdates.ts), which can take some minutes. */
+  | { kind: 'update' }
+  /** The new start of the distribution after its package upgrade installed a new Docker Engine or containerd. */
+  | { kind: 'restart' };
 
 export interface WslSetupDeps {
   runner: ProcessRunner;
@@ -586,9 +592,11 @@ export class WslSetup {
   /**
    * Sets up the distribution: downloads `image` into the folder `download`, registers it with its virtual disk in a
    * folder `disk` (diskFolderFor), and removes the download; then the first start of the distribution, in which systemd
-   * starts Docker, and Docker must answer. Returns the version of the engine, and what WslSetup.separate found after
-   * the registration. Throws WslSetupError, or an AbortError when the signal aborts. The registration itself is not
-   * cancelled: the service of WSL would go on with it after the end of wsl.exe, so a cancel takes effect after it.
+   * starts Docker, and Docker must answer; then the package upgrade of the distribution, and a new start of it when the
+   * upgrade installed a new Docker Engine or containerd (upgradeNewVm), so that its first devspace runs the new versions.
+   * Returns the version of the engine, and what WslSetup.separate found after the registration. Throws WslSetupError, or
+   * an AbortError when the signal aborts. The registration itself is not cancelled: the service of WSL would go on with
+   * it after the end of wsl.exe, so a cancel takes effect after it.
    */
   async setUp(image: WslImage, onStep: (step: WslSetupStep) => void, signal?: AbortSignal): Promise<{ version: string; separation: WslSeparation }> {
     await this.register(image, onStep, signal);
@@ -596,13 +604,38 @@ export class WslSetup {
     const separation = await this.separate();
     // The first start of a new distribution can take minutes (in a virtual machine).
     onStep({ kind: 'start' });
+    let version = await this.dockerVersion('the first start', signal);
+    onStep({ kind: 'update' });
+    const parts = await upgradeNewVm(
+      async (script, timeoutMs) => {
+        const result = await this.runWsl(wslCommandArgs(WSL_DISTRIBUTION, ['sh', '-s']), { input: script, timeoutMs, signal });
+        return { ...result, stdout: wslText(result.stdout), stderr: wslText(result.stderr) };
+      },
+      this.deps.logger,
+      signal,
+    );
+    if (parts.length > 0) {
+      onStep({ kind: 'restart' });
+      this.deps.logger.info(`The new WSL distribution ${WSL_DISTRIBUTION} starts again, so that it runs the new ${vmPartNames(parts)} of its package upgrade.`);
+      // A stop that fails leaves the old versions until the next start; the setup goes on.
+      await this.stop(signal).catch((error: unknown) => {
+        if (signal?.aborted === true) throw abortError();
+        this.deps.logger.warn(`The new WSL distribution ${WSL_DISTRIBUTION} could not be stopped for its new start: ${errorMessage(error)}`);
+      });
+      version = await this.dockerVersion('its new start', signal);
+    }
+    return { version, separation };
+  }
+
+  /** Waits for Docker after a start of the distribution (`when`, for the error), and returns the version of the engine. */
+  private async dockerVersion(when: string, signal?: AbortSignal): Promise<string> {
     const wait = await this.waitForDocker(signal);
     if (wait.exitCode !== 0) {
-      throw new WslSetupError('dockerNotRunning', `Docker does not answer at the first start of the WSL distribution ${WSL_DISTRIBUTION} (${endOf(wait, START_MS)}): ${outputOf(wait)}`);
+      throw new WslSetupError('dockerNotRunning', `Docker does not answer at ${when} of the WSL distribution ${WSL_DISTRIBUTION} (${endOf(wait, START_MS)}): ${outputOf(wait)}`);
     }
     const version = wslText(wait.stdout).trim();
     this.deps.logger.info(`The WSL distribution ${WSL_DISTRIBUTION} runs Docker Engine ${version}.`);
-    return { version, separation };
+    return version;
   }
 
   /**

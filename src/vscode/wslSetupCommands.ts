@@ -38,6 +38,9 @@ import { replacementBlock, VmReplacementTexts } from './vmReplacementWindow';
 const DOWNLOAD_PART = 70;
 /** Where the first start of the distribution is on the bar, in percent, so that the bar is full only at the end. */
 const START_POSITION = 85;
+/** Where the package upgrade and the new start after it are on the bar, in percent. */
+const UPDATE_POSITION = 90;
+const RESTART_POSITION = 95;
 
 /** The place of `step` on the bar of the setup, in percent. */
 function barPosition(step: WslSetupStep): number {
@@ -48,6 +51,10 @@ function barPosition(step: WslSetupStep): number {
       return DOWNLOAD_PART;
     case 'start':
       return START_POSITION;
+    case 'update':
+      return UPDATE_POSITION;
+    case 'restart':
+      return RESTART_POSITION;
   }
 }
 
@@ -105,6 +112,10 @@ export const WslSetupTexts = {
         return 'Creating the WSL distribution.';
       case 'start':
         return 'Starting the WSL distribution and Docker. The first start can take some minutes.';
+      case 'update':
+        return 'Installing the updates of the WSL distribution. This can take some minutes.';
+      case 'restart':
+        return 'Starting the WSL distribution again with the updates.';
     }
   },
   problem: (problem: WslSetupProblem): string => {

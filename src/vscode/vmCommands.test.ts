@@ -119,6 +119,64 @@ describe('VmCommands.stop', () => {
   });
 });
 
+describe('VmCommands.restart (R-VM-007)', () => {
+  beforeEach(() => {
+    deps.start.mockImplementation(async () => {
+      calls.push('start');
+      return true;
+    });
+  });
+
+  it('stops the VM after the connections of this window ended, starts it again, and says so', async () => {
+    await vm().restart();
+    expect(window.showWarningMessage).not.toHaveBeenCalled();
+    expect(calls).toEqual(['close', 'stop', 'start']);
+    expect(deps.start).toHaveBeenCalledWith(LIMA_HOST);
+    await settle();
+    expect(window.showInformationMessage).toHaveBeenCalledWith(VmTexts.restarted);
+    expect(deps.onDidChange).toHaveBeenLastCalledWith(true);
+  });
+
+  it('names the devspaces that run there and restarts only after the answer Restart the VM', async () => {
+    deps.runningDevspaces.mockResolvedValue(['majikmate/web']);
+    await vm().restart();
+    expect(window.showWarningMessage).toHaveBeenCalledWith(VmTexts.restartQuestion, { modal: true, detail: VmTexts.restartDetail(['majikmate/web']) }, VmTexts.restart);
+    expect(VmTexts.restartDetail(['majikmate/web'])).toBe(
+      'This devspace runs in the VM and stops with it: majikmate/web. The window of this devspace loses its connection. Nothing is deleted. Start it again after the restart.',
+    );
+    expect(calls).toEqual([]);
+    window.showWarningMessage.mockResolvedValueOnce(VmTexts.restart);
+    await vm().restart();
+    expect(calls).toEqual(['close', 'stop', 'start']);
+  });
+
+  it('starts no VM that does not run, offers the setup of a missing one, and says why a stop failed', async () => {
+    state = { kind: 'stopped' };
+    await vm().restart();
+    expect(deps.runningDevspaces).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
+    expect(window.showInformationMessage).toHaveBeenCalledWith(VmTexts.restartNotRunning);
+    state = { kind: 'notSetUp' };
+    await vm().restart();
+    expect(calls).toEqual([]);
+    expect(window.showInformationMessage).toHaveBeenCalledWith(VmTexts.notSetUp, VmTexts.setUp);
+    state = { kind: 'running' };
+    deps.stop.mockRejectedValue(new Error('limactl stop failed'));
+    await vm().restart();
+    await settle();
+    expect(deps.start).not.toHaveBeenCalled();
+    expect(window.showErrorMessage).toHaveBeenCalledWith(`${VmTexts.restartFailed} limactl stop failed`, 'Show details');
+  });
+
+  it('waits for the end of a replacement of the VM, and says that this computer has no VM', async () => {
+    await vm({ replacement: { status: async () => 'pending' } }).restart();
+    expect(window.showInformationMessage).toHaveBeenCalledWith(VmReplacementTexts.blocked('pending'));
+    await vm({ vmHost: undefined }).restart();
+    expect(window.showInformationMessage).toHaveBeenCalledWith(VmTexts.noVm);
+    expect(calls).toEqual([]);
+  });
+});
+
 describe('VmCommands.reset', () => {
   it('asks first, then ends the connections and sets up a new VM', async () => {
     await vm().reset();

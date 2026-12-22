@@ -8,7 +8,8 @@
 // (limaSetupCommands.ts, `limactl stop` and `limactl delete`), on Windows the WSL distribution (wslSetupCommands.ts,
 // `wsl --terminate` and `wsl --unregister`). Start is the test of the host, which starts the VM (each Docker connection
 // to it starts it), without a change of the Docker host of Devspaces. Stop asks first while devspaces run in the VM and
-// names them; Remove and Remove and Set Up Again ask first, because they delete every devspace in the VM.
+// names them; Remove and Remove and Set Up Again ask first, because they delete every devspace in the VM. Restart the
+// VM… (the button of the message of vmRestartWindow.ts, R-VM-007) is Stop and then Start, and asks as Stop asks.
 import * as vscode from 'vscode';
 import { errorMessage } from '../core/errors';
 import { Actions } from '../core/messages';
@@ -36,6 +37,15 @@ export const VmTexts = {
   stopping: 'Stopping the VM of Devspaces…',
   stopped: 'The VM of Devspaces was stopped. It starts again with the next Start of a devspace.',
   stopFailed: 'The VM of Devspaces could not be stopped.',
+  restartQuestion: 'Restart the VM of Devspaces?',
+  restartDetail: (devspaces: readonly string[]) =>
+    `${devspaces.length === 1 ? 'This devspace runs in the VM and stops' : 'These devspaces run in the VM and stop'} with it: ${devspaces.join(', ')}. ` +
+    `The ${devspaces.length === 1 ? 'window of this devspace loses its' : 'windows of these devspaces lose their'} connection. Nothing is deleted. Start ${devspaces.length === 1 ? 'it' : 'them'} again after the restart.`,
+  restart: 'Restart the VM',
+  restarting: 'Restarting the VM of Devspaces…',
+  restarted: 'The VM of Devspaces was restarted. It runs the installed updates now.',
+  restartNotRunning: 'The VM of Devspaces does not run now. It runs the installed updates at its next start.',
+  restartFailed: 'The VM of Devspaces could not be restarted.',
   resetQuestion: 'Remove the VM of Devspaces and set it up again?',
   resetDetail:
     'Devspaces deletes the VM with everything in it: all your devspaces there with the changes that you did not push, their images and their volumes. This cannot be undone. ' +
@@ -138,6 +148,53 @@ export class VmCommands {
       this.showError(`${VmTexts.stopFailed} ${errorMessage(error)}`);
     } finally {
       this.deps.onDidChange(false);
+    }
+  }
+
+  /**
+   * "Restart the VM…" (the message of vmRestartWindow.ts): Stop the VM, which asks first while devspaces run there and
+   * names them, and then Start the VM, so that the VM runs the new Docker Engine and kernel of its package upgrade. A VM
+   * that does not run gets them at its next start. Never throws.
+   */
+  async restart(): Promise<void> {
+    const host = this.deps.vmHost;
+    if (host === undefined) return this.inform(VmTexts.noVm);
+    if (await this.replacementBlocks('use')) return;
+    let stopped = false;
+    try {
+      const state = await this.deps.state();
+      if (state.kind === 'notSetUp') return this.offerSetUp();
+      if (state.kind === 'stopped') {
+        this.inform(VmTexts.restartNotRunning);
+        return;
+      }
+      // Only a VM that runs is asked for its devspaces: a Docker call to a VM in another state could start it.
+      const running =
+        state.kind !== 'running'
+          ? []
+          : await this.deps.runningDevspaces().catch((error: unknown) => {
+              this.deps.logger.warn(`The devspaces that run in the VM of Devspaces could not be read: ${errorMessage(error)}`);
+              return [];
+            });
+      if (running.length > 0) {
+        const answer = await showWarningMessage(VmTexts.restartQuestion, { modal: true, detail: VmTexts.restartDetail(running) }, VmTexts.restart);
+        if (answer !== VmTexts.restart) return;
+      }
+      this.deps.logger.info(`Restart the VM${running.length > 0 ? ` (with the devspaces ${running.join(', ')})` : ''}.`);
+      await withNotificationProgress({ title: VmTexts.restarting, cancellable: false }, async () => {
+        this.deps.closeConnections();
+        await this.deps.stop(new AbortController().signal);
+      });
+      stopped = true;
+      this.deps.onDidChange(false);
+      // The test of the host starts the VM, with its own progress and its own message when it fails.
+      if (await this.deps.start(host)) this.inform(VmTexts.restarted);
+    } catch (error) {
+      if (isAbortError(error)) return;
+      this.deps.logger.error(VmTexts.restartFailed, error);
+      this.showError(`${VmTexts.restartFailed} ${errorMessage(error)}`);
+    } finally {
+      this.deps.onDidChange(stopped);
     }
   }
 

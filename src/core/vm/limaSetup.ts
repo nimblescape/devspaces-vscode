@@ -4,9 +4,10 @@
 
 // The setup of the Lima VM of Devspaces on macOS and Linux (docs/architecture.md "The Lima VM of Devspaces", R-VM-001),
 // without a question: the pinned Lima, the disk of the image of the VM for the processor of this computer (vmImage.ts),
-// the configuration of Devspaces (limaConfig), `limactl create`, the first start, and the answer of Docker Engine in the
-// VM. On Linux the computer must have `/dev/kvm` with access for the user, and QEMU: Devspaces never starts a VM with an
-// emulated processor. A VM that exists is never created again. No `vscode`.
+// the configuration of Devspaces (limaConfig), `limactl create`, the first start, the answer of Docker Engine in the
+// VM, and for a new VM the package upgrade with a new start of the VM when it installed a new Docker Engine, containerd
+// or kernel (vmUpdates.ts). On Linux the computer must have `/dev/kvm` with access for the user, and QEMU: Devspaces
+// never starts a VM with an emulated processor. A VM that exists is never created again. No `vscode`.
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -18,6 +19,7 @@ import { pathState } from '../storage/paths';
 import { downloadVmImage, verifiedFileSize, vmImageFile, type DownloadVmImageOptions } from './vmImage';
 import { LIMA_INSTANCE, LimaInstance, limaConfig, limaEnv, limaResources, LIMA_SETUP_LOCK_TIMINGS, limaSetupLockFolder, limaSshArgs, type LimaPaths, type LimaResources } from './limaInstance';
 import type { LimaVm } from './limaVm';
+import { upgradeNewVm, vmPartNames } from './vmUpdates';
 
 /** Why the setup cannot run or failed. */
 export type LimaSetupProblem =
@@ -54,7 +56,11 @@ export type LimaSetupStep =
   | { kind: 'download'; received: number; total: number | undefined }
   | { kind: 'create' }
   | { kind: 'start' }
-  | { kind: 'docker' };
+  | { kind: 'docker' }
+  /** The package upgrade of a new VM (vmUpdates.ts), which can take some minutes. */
+  | { kind: 'update' }
+  /** The new start of a new VM after its package upgrade installed a new Docker Engine, containerd or kernel. */
+  | { kind: 'restart' };
 
 /** The time limit of `docker info` in the VM after its first start. */
 const DOCKER_TIMEOUT_MS = 3 * 60_000;
@@ -130,7 +136,9 @@ export class LimaSetup {
 
   /**
    * Sets up the VM and returns when Docker Engine in it answers: creates it when it is missing (after the download of
-   * Lima and of the disk of the image), and starts it. Throws a LimaSetupError, and an AbortError when the signal aborts.
+   * Lima and of the disk of the image), and starts it. A VM that this setup created gets the package upgrade at once,
+   * and starts again when the upgrade installed a new Docker Engine, containerd or kernel (upgradeNewVm), so that its
+   * first devspace runs the new versions. Throws a LimaSetupError, and an AbortError when the signal aborts.
    */
   async setUp(onStep: (step: LimaSetupStep) => void, signal?: AbortSignal): Promise<void> {
     const blocked = this.precondition();
@@ -138,16 +146,33 @@ export class LimaSetup {
     const { vm, logger } = this.deps;
     onStep({ kind: 'lima' });
     const instance = await this.step(() => vm.lima(signal));
+    let created = false;
     // Two windows never create the VM at the same time; a window that comes after the creation finds the VM.
     await this.locked(async () => {
       const status = await this.step(() => instance.status(signal));
       if (status === 'broken') throw new LimaSetupError('broken', 'The VM of Devspaces is broken: Lima cannot start it.');
-      if (status === 'missing') await this.create(instance, onStep, signal);
-      else logger.info('The Lima VM of Devspaces exists; it is not created again.');
+      if (status === 'missing') {
+        await this.create(instance, onStep, signal);
+        created = true;
+      } else logger.info('The Lima VM of Devspaces exists; it is not created again.');
     });
     onStep({ kind: 'start' });
     await this.step(() => vm.ready(signal));
     onStep({ kind: 'docker' });
+    await this.dockerAnswers(signal);
+    if (!created) return;
+    onStep({ kind: 'update' });
+    const parts = await upgradeNewVm((script, timeoutMs) => this.inVm(script, timeoutMs, signal), logger, signal);
+    if (parts.length === 0) return;
+    onStep({ kind: 'restart' });
+    logger.info(`The new Lima VM of Devspaces starts again, so that it runs the new ${vmPartNames(parts)} of its package upgrade.`);
+    // A stop that fails leaves the old versions until the next start; the setup goes on.
+    await instance.stop(signal).catch((error: unknown) => {
+      if (signal?.aborted === true) throw abortError();
+      logger.warn(`The new Lima VM of Devspaces could not be stopped for its new start: ${errorMessage(error)}`);
+    });
+    vm.forgetRunning();
+    await this.step(() => vm.ready(signal));
     await this.dockerAnswers(signal);
   }
 
@@ -275,6 +300,14 @@ export class LimaSetup {
       // Lima keeps its own copy of the disk in the folder of the instance.
       await fs.promises.rm(disk, { force: true }).catch(() => undefined);
     }
+  }
+
+  /** `script` as root in the VM over the SSH of Lima (`sudo -n sh -s`, the script on its standard input). */
+  private async inVm(script: string, timeoutMs: number, signal: AbortSignal | undefined) {
+    const { vm, runner, env, platform } = this.deps;
+    const ssh = findExecutable('ssh', env, platform);
+    if (ssh === undefined) throw new LimaSetupError('failed', 'The SSH client (ssh) was not found on this computer.');
+    return runner.run(ssh, limaSshArgs(vm.paths, 'sh -s'), { env: limaEnv(env, vm.paths), input: script, timeoutMs, signal });
   }
 
   /** `docker info` as root in the VM over the SSH of Lima; throws a LimaSetupError when Docker Engine does not answer. */

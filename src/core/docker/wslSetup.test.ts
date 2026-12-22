@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { isAbortError, type RunOptions, type RunResult } from '../ports';
 import { LockTimeoutError } from '../storage/lockFolder';
 import type { DownloadVmImageOptions, VmImagePin } from '../vm/vmImage';
+import { VM_SETUP_UPGRADE_SCRIPT } from '../vm/vmUpdates';
 import { WSL_LIST_ARGS } from './dockerHost';
 import {
   DOCKER_WAIT_SCRIPT,
@@ -666,9 +667,15 @@ describe('WslSetup.setUp', () => {
       if (own !== undefined) return own;
       if (args[0] === '--install') return ok('The operation completed successfully.');
       if (isScript(args) && options?.input === DOCKER_WAIT_SCRIPT) return ok('29.9.2\n');
+      if (isScript(args) && options?.input === VM_SETUP_UPGRADE_SCRIPT) return ok(UPGRADED_NOTHING);
       return undefined;
     }, registry);
   }
+
+  /** The answer of the package upgrade of a new distribution that installed no new Docker Engine and no new containerd. */
+  const UPGRADED_NOTHING = 'started 0\njournal devspaces-upgrade skipped\nnow 1766400000\nupgrade inactive\ndocker 0 1766300000\ncontainerd 0 1766300000\n';
+  /** The calls of the package upgrade in the distribution. */
+  const upgrades = (runner: { calls: Call[] }) => runner.calls.filter((call) => isScript(call.args) && call.options?.input === VM_SETUP_UPGRADE_SCRIPT);
 
   /** The calls of `wsl.exe` of `runner`, without those of `reg.exe`. */
   const wslCalls = (runner: { calls: Call[] }) => runner.calls.filter((call) => call.file === WSL);
@@ -694,16 +701,20 @@ describe('WslSetup.setUp', () => {
       `The .wsl file of the image 13.20261109.1850 of the VM of Devspaces is downloaded from ${REPOSITORY} (devspaces-vm-amd64.wsl, 10 bytes, SHA-256 ${'ab'.repeat(32)}).`,
     );
     // After the registration, the registry tells whether WSL made the new distribution its default (WslSetup.separate).
-    // No script sets up Docker, and the distribution does not restart: the image brings Docker and the settings of WSL.
+    // No script sets up Docker: the image brings Docker and the settings of WSL. After the first start, the package
+    // upgrade runs; the distribution does not start again, because the upgrade installed no new Docker Engine.
     expect(runner.calls.map((call) => (call.file === REG ? call.args[0] : call.args))).toEqual([
       wslInstallArgs(file, path.join(folder, 'disk')),
       'export',
+      ['-d', 'devspaces', '-u', 'root', '--cd', '/', '--exec', 'sh', '-s'],
       ['-d', 'devspaces', '-u', 'root', '--cd', '/', '--exec', 'sh', '-s'],
     ]);
     expect(runner.calls[0].args.join(' ')).toContain('--version 2 --no-launch');
     expect(runner.calls.filter((call) => call.file === WSL).every((call) => call.options?.env?.WSL_UTF8 === '1')).toBe(true);
     expect(waits(runner)[0].options?.timeoutMs).toBe(5 * 60_000);
-    expect(steps).toEqual([{ kind: 'download', received: 0, total: 10 }, { kind: 'download', received: 10, total: 10 }, { kind: 'register' }, { kind: 'start' }]);
+    expect(upgrades(runner).map((call) => call.options?.timeoutMs)).toEqual([15 * 60_000]);
+    expect(log.info).toHaveBeenCalledWith('The package upgrade of the new VM of Devspaces ended. The service devspaces-upgrade wrote: devspaces-upgrade skipped');
+    expect(steps).toEqual([{ kind: 'download', received: 0, total: 10 }, { kind: 'download', received: 10, total: 10 }, { kind: 'register' }, { kind: 'start' }, { kind: 'update' }]);
     // The download is gone after the registration; the folder of the disk stays.
     expect(fs.existsSync(file)).toBe(false);
     expect(fs.existsSync(path.join(folder, 'disk'))).toBe(true);
@@ -875,6 +886,45 @@ describe('WslSetup.setUp', () => {
     });
   });
 
+  it('starts the distribution again when its package upgrade installed a new Docker Engine, and goes on when the stop fails', async () => {
+    const stale = 'started 0\nnow 1766400000\nupgrade inactive\ndocker 1 1766399000\ncontainerd 1 1766399000\n';
+    let version = '29.9.2\n';
+    const runner = distribution((args, options) => {
+      if (isScript(args) && options?.input === VM_SETUP_UPGRADE_SCRIPT) return ok(stale);
+      if (isScript(args) && options?.input === DOCKER_WAIT_SCRIPT) return ok(version);
+      if (args.join(' ') === WSL_TERMINATE_ARGS.join(' ')) {
+        version = '29.9.3\n';
+        return ok();
+      }
+      return undefined;
+    });
+    const steps: WslSetupStep[] = [];
+    const log = logger();
+    await expect(setup({ runner, download: writingDownload(), log }).setUp(image, (step) => steps.push(step))).resolves.toMatchObject({ version: '29.9.3' });
+    expect(wslCalls(runner).map((call) => (isScript(call.args) ? (call.options?.input === DOCKER_WAIT_SCRIPT ? 'wait' : 'upgrade') : call.args[0]))).toEqual([
+      '--install',
+      'wait',
+      'upgrade',
+      WSL_TERMINATE_ARGS[0],
+      'wait',
+    ]);
+    expect(steps.map((step) => step.kind).slice(-3)).toEqual(['start', 'update', 'restart']);
+    expect(log.info).toHaveBeenCalledWith('The new WSL distribution devspaces starts again, so that it runs the new Docker Engine and containerd of its package upgrade.');
+    expect(log.info).toHaveBeenCalledWith('The WSL distribution devspaces runs Docker Engine 29.9.3.');
+
+    // A stop that fails: the setup goes on with the distribution as it is.
+    const refusing = distribution((args, options) => {
+      if (isScript(args) && options?.input === VM_SETUP_UPGRADE_SCRIPT) return ok(stale);
+      if (args.join(' ') === WSL_TERMINATE_ARGS.join(' ')) return failed('Access is denied.');
+      return undefined;
+    });
+    const refusedLog = logger();
+    fs.rmSync(path.join(folder, 'disk'), { recursive: true, force: true });
+    await expect(setup({ runner: refusing, download: writingDownload(), log: refusedLog }).setUp(image, () => undefined)).resolves.toMatchObject({ version: '29.9.2' });
+    expect(refusedLog.warn).toHaveBeenCalledWith(expect.stringMatching(/^The new WSL distribution devspaces could not be stopped for its new start: .*Access is denied\.$/));
+    expect(waits(refusing)).toHaveLength(2);
+  });
+
   it('removes the virtual disk of a setup that did not end before it registers the file again', async () => {
     const disk = path.join(folder, 'disk');
     fs.mkdirSync(disk, { recursive: true });
@@ -882,7 +932,7 @@ describe('WslSetup.setUp', () => {
     const log = logger();
     const runner = distribution(undefined, { Ubuntu: 'C:\\WSL\\Ubuntu' });
     await expect(setup({ runner, download: writingDownload(), log }).setUp(image, () => undefined)).resolves.toMatchObject({ version: '29.9.2' });
-    expect(runner.calls.map((call) => call.file)).toEqual([REG, WSL, REG, WSL]);
+    expect(runner.calls.map((call) => call.file)).toEqual([REG, WSL, REG, WSL, WSL]);
     expect(fs.readdirSync(disk)).toEqual([]);
     expect(log.info).toHaveBeenCalledWith(`The folder ${disk} has the files of a setup that did not end (ext4.vhdx); they are removed.`);
   });
