@@ -7,7 +7,9 @@
 # current pin and, when there is a newer version, opens a pull request for it,
 # starts the workflow "CI" on its branch, and deletes the runs of the pull
 # request that wait for an approval (scripts/drop-approval-runs.sh); the job
-# "Leftover approval runs" then deletes such runs that a pin missed:
+# "Leftover approval runs" then deletes such runs that a pin missed. The image
+# of the VM is the exception: it gets no pull request, because each release of
+# Devspaces takes its newest version (release.yml):
 #   Docker CLI    docker-cli.yml    the Docker CLI of Devspaces
 #                                   (src/core/docker/dockerCliPin.json)
 #   Buildx image  buildx-image.yml  the build image of Devspaces
@@ -16,7 +18,8 @@
 #                                   (src/core/vm/vmImagePin.json): it builds
 #                                   and tests the image every day, and pushes
 #                                   it to ghcr.io only when its packages or
-#                                   its recipe changed
+#                                   its recipe changed, without a pull
+#                                   request
 #   Lima          lima.yml          the Lima of Devspaces on macOS and Linux
 #                                   (src/core/vm/limaPin.json)
 #   Node.js       node-version.yml  the Node.js release of the builds, the
@@ -73,12 +76,8 @@ jobs:
     name: VM image
     uses: ./.github/workflows/vm-image.yml
     permissions:
-      # The push of the branch vm-image-<version>.
-      contents: write
-      # The pull request of that branch, and the close of the older ones.
-      pull-requests: write
-      # The start of the workflow "CI" on that branch, and the deletion of the waiting runs of the pull request.
-      actions: write
+      # The checkout; the workflow commits nothing.
+      contents: read
       # The push to ghcr.io/nimblescape/devspaces-vm and the deletion of old versions.
       packages: write
 

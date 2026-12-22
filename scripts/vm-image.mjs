@@ -11,9 +11,15 @@
 //
 // `node scripts/vm-image.mjs push <folder> [--first-push]`: pushes the files to ghcr.io as one OCI artifact of the
 // version 13.<date>.<time> (UTC), only when the newest version there has another content key, and writes the pin
-// src/core/vm/vmImagePin.json from the version with this content key. Without a version in the pin, it does nothing
-// unless --first-push is given: the first push waits for a manual start of the workflow. The workflow then opens the
-// pull request of the pin when the file changed. It logs in with GITHUB_TOKEN as GITHUB_ACTOR.
+// src/core/vm/vmImagePin.json from the version with this content key into the checkout, for the check after it. The
+// workflow commits no pin: a release of Devspaces takes the newest version (take-newest). Without a version in the
+// pin, it does nothing unless --first-push is given: the first push waits for a manual start of the workflow. It logs
+// in with GITHUB_TOKEN as GITHUB_ACTOR.
+//
+// `node scripts/vm-image.mjs take-newest`: writes the pin of the newest version on ghcr.io, for the version commit of
+// a release of Devspaces (.github/workflows/release.yml). The workflow pushes a version only after its build and its
+// tests passed, so the newest version is the newest tested image. It reads without a login and fails when ghcr.io
+// has no version, or only versions older than the pin.
 //
 // `node scripts/vm-image.mjs prune [--dry-run]`: deletes the versions on ghcr.io that are not kept. Kept are the
 // version of each published release of Devspaces (the pin at each tag vX.Y.Z), the version of the pin of this
@@ -294,6 +300,23 @@ async function push(folder, firstPush) {
   output('version', version);
 }
 
+/** Writes the pin of the newest version on the registry, which the release of Devspaces takes. */
+async function takeNewest() {
+  const pinned = readPin().version;
+  const registry = await client('pull', false);
+  const newest = (await versions(registry)).at(-1);
+  if (newest === undefined) throw new Error(`${REPOSITORY} has no version of the image.`);
+  if (typeof pinned === 'string' && compareVersions(newest, pinned) < 0) {
+    throw new Error(`The newest version ${newest} of ${REPOSITORY} is older than the version ${pinned} of the pin.`);
+  }
+  writePin(pinOf(newest, await manifestOf(registry, newest)));
+  summary(
+    newest === pinned
+      ? `The release keeps the image of the VM ${newest}, the newest version on ${new URL(REGISTRY).host}/${REPOSITORY}.`
+      : `The release takes the image of the VM ${newest}, the newest version on ${new URL(REGISTRY).host}/${REPOSITORY} (the pin named ${pinned}).`,
+  );
+}
+
 /** The versions of the pins of the published releases of Devspaces: the pin at each tag vX.Y.Z. */
 function releaseVersions() {
   const tags = execFileSync('git', ['tag', '--list', 'v*'], { cwd: root, encoding: 'utf8' })
@@ -384,10 +407,11 @@ const [command, ...args] = process.argv.slice(2);
 try {
   if (command === 'key' && args.length === 1) console.log(contentKey(args[0]));
   else if (command === 'push' && args.length >= 1) await push(args[0], args.includes('--first-push'));
+  else if (command === 'take-newest' && args.length === 0) await takeNewest();
   else if (command === 'prune') await prune(args.includes('--dry-run'));
   else if (command === 'check') await check();
   else {
-    console.error('Usage: node scripts/vm-image.mjs key <folder> | push <folder> [--first-push] | prune [--dry-run] | check');
+    console.error('Usage: node scripts/vm-image.mjs key <folder> | push <folder> [--first-push] | take-newest | prune [--dry-run] | check');
     process.exitCode = 2;
   }
 } catch (error) {

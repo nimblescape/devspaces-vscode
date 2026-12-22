@@ -4,7 +4,7 @@
 # Licensed under the MIT License. See LICENSE in the repository root for details.
 
 # Deletes the workflow runs of the pull request of the branch $1 that wait for an approval. The jobs "pull request" of
-# the pin workflows (docker-cli.yml, buildx-image.yml, vm-image.yml, lima.yml, node-version.yml) open their pull request
+# the pin workflows (docker-cli.yml, buildx-image.yml, lima.yml, node-version.yml) open their pull request
 # with the GITHUB_TOKEN, and GitHub creates the runs of the event pull_request of such a pull request only in the state
 # "approval required" (conclusion action_required): they run no job until a person approves them. The job starts the
 # workflow "CI" (lima.yml also "VM image") on the branch itself instead, and the checks of that run appear on the pull
