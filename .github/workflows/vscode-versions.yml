@@ -8,9 +8,10 @@
 # stable version, so a failure here shows a change of the next VS Code version,
 # or a release of the Dev Containers extension that breaks the lowest version,
 # before users get it. The VS Code CLI installs the newest Dev Containers
-# release that supports the VS Code version of the run, and the tests print the
-# versions of VS Code and of Dev Containers. The call of ci.yml runs only its
-# job "package", for the VSIX, and its VS Code jobs. A change of this workflow
+# release that supports the VS Code version of the run, once per version in the
+# job "dev containers" of ci.yml, and the tests print the versions of VS Code
+# and of Dev Containers. The call of ci.yml runs only its job "package", for the
+# VSIX, its job "dev containers" and its VS Code jobs. A change of this workflow
 # runs it on its pull request: GitHub starts a scheduled run only from the
 # workflow on the default branch, and a manual run only of a workflow that the
 # default branch has.

@@ -115,6 +115,8 @@ function harness(serve: FakeServe = {}, more: Partial<VscodeStoreDeps> = {}) {
     },
     unpack: (file, folder, signal) => unpackServer(file, folder, signal),
     logger,
+    // No wait between the tries of a request (vscodeServerStore.retries.test.ts).
+    retryWaitsMs: [0, 0],
     ...more,
   };
   const folder = serverFolder(root, SERVER, 'linux-x64');
@@ -255,7 +257,9 @@ describe('ensureServer', () => {
   it('an HTTP error of the download: not ready', async () => {
     const h = harness({ downloads: { [DOWNLOAD]: () => ({ status: 503, headers: {}, body: Readable.from([]) }) } });
     expect(await ensureEngineServer(h.deps, SERVER, signal())).toBeUndefined();
-    expect(failure(h.log)).toContain('(the download answered HTTP 503)');
+    // HTTP 503 is tried three times, with a line for each new try (vscodeServerStore.retries.test.ts).
+    expect(failure(h.log.filter((line) => !line.includes('; try ')))).toContain('(the download answered HTTP 503)');
+    expect(h.urls.filter((url) => url === DOWNLOAD)).toHaveLength(3);
     expect(tmpEntries(h.root)).toEqual([]);
   });
 
