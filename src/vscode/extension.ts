@@ -19,6 +19,7 @@ import { WslAfterInstall } from '../core/docker/wslAfterInstall';
 import { WslKeeper, wslgPathOf } from '../core/docker/wslKeeper';
 import { WSL_TASK_FOLDER, WslTask } from '../core/docker/wslTask';
 import { WslLifetime } from '../core/docker/wslLifetime';
+import { WslUpdater, fetchWslReleases } from '../core/docker/wslUpdate';
 import {
   LIMA_HOST,
   WSL_DISTRIBUTION,
@@ -154,6 +155,7 @@ import { LimaSetupCommands, LimaSetupTexts } from './limaSetupCommands';
 import { VmCommands } from './vmCommands';
 import { replacementBlock, VmReplacementWindow } from './vmReplacementWindow';
 import { VmRestartWindow } from './vmRestartWindow';
+import { WslUpdateWindow } from './wslUpdateWindow';
 import { RepositoryGroupsEditor } from './repositoryGroupsEditor';
 import { SessionCoordinator } from './sessionCoordinator';
 import {
@@ -1808,6 +1810,30 @@ async function activateExtension(
     });
     context.subscriptions.push(restartWindow);
     restartWindow.start();
+  }
+  // The message that WSL on this Windows computer is too old (R-VM-011): one window a day compares the version of WSL
+  // with the releases of WSL on GitHub, while the WSL distribution of Devspaces is set up.
+  if (platform === 'win32' && wslSetupCore !== undefined) {
+    const wslUpdateWindow = new WslUpdateWindow({
+      logger,
+      showLog: () => logger.show(),
+      applies: async () => {
+        const kind = (await readVmState()).kind;
+        return kind === 'stopped' || kind === 'running' || kind === 'broken';
+      },
+      updater: new WslUpdater({ runner, wslPath, env }),
+      releases: () => fetchWslReleases(nodeHttpsTransport),
+      memory: context.globalState,
+      closeConnections: closeVmConnections,
+      onDidChange: () => {
+        dockerHosts.invalidate(WSL_HOST);
+        dockerHosts.changed();
+        usagePages.vmChanged();
+        reportPages.vmChanged();
+      },
+    });
+    context.subscriptions.push(wslUpdateWindow);
+    wslUpdateWindow.start();
   }
   const controller = new Controller({
     logger,
