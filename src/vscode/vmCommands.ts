@@ -40,7 +40,7 @@ export const VmTexts = {
   restartQuestion: 'Restart the VM of Devspaces?',
   restartDetail: (devspaces: readonly string[]) =>
     `${devspaces.length === 1 ? 'This devspace runs in the VM and stops' : 'These devspaces run in the VM and stop'} with it: ${devspaces.join(', ')}. ` +
-    `The ${devspaces.length === 1 ? 'window of this devspace loses its' : 'windows of these devspaces lose their'} connection. Nothing is deleted. Start ${devspaces.length === 1 ? 'it' : 'them'} again after the restart.`,
+    `The ${devspaces.length === 1 ? 'window of this devspace loses its' : 'windows of these devspaces lose their'} connection. Nothing is deleted. Start the ${devspaces.length === 1 ? 'devspace' : 'devspaces'} again after the restart.`,
   restart: 'Restart the VM',
   restarting: 'Restarting the VM of Devspaces…',
   restarted: 'The VM of Devspaces was restarted. It runs the installed updates now.',

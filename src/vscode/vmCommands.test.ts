@@ -142,7 +142,7 @@ describe('VmCommands.restart (R-VM-007)', () => {
     await vm().restart();
     expect(window.showWarningMessage).toHaveBeenCalledWith(VmTexts.restartQuestion, { modal: true, detail: VmTexts.restartDetail(['majikmate/web']) }, VmTexts.restart);
     expect(VmTexts.restartDetail(['majikmate/web'])).toBe(
-      'This devspace runs in the VM and stops with it: majikmate/web. The window of this devspace loses its connection. Nothing is deleted. Start it again after the restart.',
+      'This devspace runs in the VM and stops with it: majikmate/web. The window of this devspace loses its connection. Nothing is deleted. Start the devspace again after the restart.',
     );
     expect(calls).toEqual([]);
     window.showWarningMessage.mockResolvedValueOnce(VmTexts.restart);
