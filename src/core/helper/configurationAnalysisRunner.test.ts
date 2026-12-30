@@ -84,7 +84,7 @@ function singleJob(dockerfileText: string, config: Record<string, unknown> = { b
 }
 
 // Hostile Dockerfiles and Compose models (repros), at sizes that exhaust a parser without limits.
-/** ARGs B0 … B13 that double their value, then `lines` ARGs of `form`, then FROM alpine. */
+/** ARGs v0 … B13 that double their value, then `lines` ARGs of `form`, then FROM alpine. */
 function doubling(first: string, lines: number, form: (i: number) => string): string {
   const head = `ARG B0=${first}\n${Array.from({ length: 13 }, (_, i) => `ARG B${i + 1}=\${B${i}}\${B${i}}`).join('\n')}\n`;
   const body: string[] = [];
