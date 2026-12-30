@@ -268,22 +268,22 @@ describe('text of a failed lifecycle command in the CLI bundle', () => {
 describe('the lifecycle commands in the CLI bundle', () => {
   const bundle = fs.readFileSync(CLI_BUNDLE, 'utf8');
 
-  // What `up --skip-post-create` and `run-user-commands` do in CLI 0.92.0 (devcontainerCli.ts, runUserCommandsArgs).
+  // What `up --skip-post-create` and `run-user-commands` do in CLI 0.93.0 (devcontainerCli.ts, runUserCommandsArgs).
   it.each<[string, string]>([
     // up: --skip-post-create switches the lifecycle hooks off, so no lifecycle command runs and no marker is written.
-    ['the option of up', '"skip-post-create":v'],
-    ['up without the lifecycle hooks', 'postCreateEnabled:!v,skipNonBlocking:I,prebuild:S'],
-    ['the lifecycle hooks only when enabled', 't.lifecycleHook.enabled&&await Cg(t,i,e,a,A,c,!1)'],
+    ['the option of up', '"skip-post-create":b'],
+    ['up without the lifecycle hooks', 'postCreateEnabled:!b,skipNonBlocking:T,prebuild:S'],
+    ['the lifecycle hooks only when enabled', 't.lifecycleHook.enabled&&await wg(t,i,e,a,A,c,!1)'],
     // run-user-commands: always with the lifecycle hooks; they are its result.
-    ['run-user-commands with the lifecycle hooks', 'postCreateEnabled:!0,skipNonBlocking:D,prebuild:B'],
-    ['the result of run-user-commands', 'return{outcome:"success",result:await Cg('],
+    ['run-user-commands with the lifecycle hooks', 'postCreateEnabled:!0,skipNonBlocking:j,prebuild:E'],
+    ['the result of run-user-commands', 'return{outcome:"success",result:await wg('],
     // Its error result names no container: WorkspaceHelper.runUserCommands adds the container of `up`.
-    ['the error result of run-user-commands', '{outcome:"error",message:$.message,description:$.description,dispose:L}'],
+    ['the error result of run-user-commands', '{outcome:"error",message:L.message,description:L.description,dispose:R}'],
     // The markers: onCreate, updateContent, postCreate once per container, postStart once per start.
     ['the markers of the create commands', '`.${n}Marker`'],
     ['the marker of postStartCommand', '".postStartCommandMarker"'],
     // postAttachCommand stays with the Dev Containers extension (--skip-post-attach).
-    ['postAttachCommand only without --skip-post-attach', 't.skipPostAttach||await G4(t,e,r,i,s)'],
+    ['postAttachCommand only without --skip-post-attach', 't.skipPostAttach||await U4(t,e,r,i,s)'],
   ])('%s', (_name, text) => {
     expect(bundle.split(text).length - 1, text).toBe(1);
   });
@@ -292,50 +292,50 @@ describe('the lifecycle commands in the CLI bundle', () => {
 describe('Docker Compose in the CLI bundle', () => {
   const bundle = fs.readFileSync(CLI_BUNDLE, 'utf8');
 
-  // The texts of CLI 0.92.0 that the Compose support relies on. A CLI version that changes one of them fails here, and
+  // The texts of CLI 0.93.0 that the Compose support relies on. A CLI version that changes one of them fails here, and
   // the rule that depends on it must be checked again (compose.ts, devcontainerCli.ts).
   it.each<[string, string]>([
     // The project name: COMPOSE_PROJECT_NAME of the CLI process first (function bp), passed to Compose as --project-name.
-    ['the project name from COMPOSE_PROJECT_NAME first', 'o=ua(i.env.COMPOSE_PROJECT_NAME||"",s);if(o)return o;'],
-    ['the project name passed to Compose', 'let O=["--project-name",e,...s]'],
+    ['the project name from COMPOSE_PROJECT_NAME first', 'o=da(i.env.COMPOSE_PROJECT_NAME||"",s);if(o)return o;'],
+    ['the project name passed to Compose', 'let I=["--project-name",e,...s]'],
     // The override configuration replaces the configuration, whose path stays the base of relative paths.
     ['the override configuration replaces the configuration', 'readDocument(a??r)'],
     ['the configuration path stays', 'f.configFilePath=r'],
-    ['dockerComposeFile relative to the configuration', 'function ea(t,e,r){return xG(t,e.configFilePath,r)}'],
+    ['dockerComposeFile relative to the configuration', 'function ia(t,e,r){return I9(t,e.configFilePath,r)}'],
     // workspaceMount is ignored for Compose (the model mounts the workspace volume).
-    ['no workspaceMount for Compose', 'if("dockerComposeFile"in r)return{workspaceFolder:j0(r),workspaceMount:void 0'],
+    ['no workspaceMount for Compose', 'if("dockerComposeFile"in r)return{workspaceFolder:k0(r),workspaceMount:void 0'],
     // The model of `config` with all profiles.
     ['config with all profiles', 'push("--profile","*")'],
     // The dev container is found by the project and the service.
-    ['the project label', 'xx="com.docker.compose.project"'],
+    ['the project label', 'Tx="com.docker.compose.project"'],
     ['the generated compose file of the container', '"docker-compose.devcontainer.containerFeatures"'],
     ['an existing dev container is started without recreating', '"--no-recreate"'],
     // The result of `up` names the project, which the pipeline compares with the project of the devspace.
     ['the project name in the result of up', '{containerId:A,composeProjectName:c,'],
     // `build --image-name` tags the built dev service image.
-    ['the image name of the built dev service', 've=Be||Je.image||y0('],
-    ['the tag of the built dev service', 'qt(O,"tag",ve,ze)'],
+    ['the image name of the built dev service', 'be=Ee||Je.image||C0('],
+    ['the tag of the built dev service', 'Pt(I,{command:"tag",source:be,target:Ve})'],
     // The CLI reads the Dockerfile of the dev service itself (no dockerfile_inline), relative to the context.
     ['the build of a service', 'dockerfilePath:i.dockerfile??"Dockerfile"'],
-    ['an absolute Dockerfile', 'D.path.isAbsolute(te)?te:wx.default.resolve(ne,te)'],
+    ['an absolute Dockerfile', 'j.path.isAbsolute(te)?te:_x.default.resolve(ne,te)'],
     // The image of the Features of an image-only service: vsc-<folder name>-<hash>.
-    ['the shared image name of an image-only service', 'return N6(`vsc-${n}-${r}`)'],
+    ['the shared image name of an image-only service', 'return U6(`vsc-${n}-${r}`)'],
     // Named volumes of `mounts` become volumes of the project (composeMountVolumeName).
     ['the top-level volumes of mounts', 'm=h.filter(_=>_.type==="volume"&&_.source)'],
     // `build` has no override configuration.
-    ['build without --override-config', 'configFile:M,overrideConfigFile:z'],
+    ['build without --override-config', 'configFile:G,overrideConfigFile:z'],
     // The only label (imageLabelItems) that the CLI puts on the images that it builds; the other `devcontainer.` labels
     // of the CLI are labels of containers.
-    ['the metadata label of images', 'var LA="devcontainer.metadata"'],
-    ['the labels of containers', 'var ca="devcontainer.local_folder",UA="devcontainer.config_file"'],
+    ['the metadata label of images', 'var UA="devcontainer.metadata"'],
+    ['the labels of containers', 'var ha="devcontainer.local_folder",VA="devcontainer.config_file"'],
     // With `--id-label`, the id labels replace devcontainer.local_folder and devcontainer.config_file, so the
     // containers of the extension do not name their configuration.
-    ['the id labels replace the labels of the folder and the configuration', 'if(r)return{container:e?await Kn(t,e):await di(t,r),idLabels:r}'],
+    ['the id labels replace the labels of the folder and the configuration', 'if(r)return{container:e?await Kn(t,e):await pi(t,r),idLabels:r}'],
   ])('%s', (_name, text) => {
     expect(bundle.split(text).length - 1, text).toBe(1);
   });
 
   it('the build handler sets no override configuration', () => {
-    expect(bundle).toMatch(/M=s\?tt\.file\(bt\.resolve\(process\.cwd\(\),s\)\):void 0,z=void 0,/);
+    expect(bundle).toMatch(/G=s\?tt\.file\(wt\.resolve\(process\.cwd\(\),s\)\):void 0,z=void 0,/);
   });
 });
